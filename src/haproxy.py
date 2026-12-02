@@ -15,7 +15,7 @@ import unicodedata
 import uuid
 
 
-from src.managed_ports import integrated_xhttp_ports
+from src.managed_ports import integrated_xhttp_ports, managed_reserved_ports
 
 OWNER = 'SKYBYTE HAProxy TCP v1'
 UNIT = 'skybyte-haproxy.service'
@@ -175,19 +175,7 @@ class Relay:
             if os.path.exists(tmp): os.unlink(tmp)
 
     def reserved(self):
-        paths = [self.conf, self.base / 'argo-server.json', self.base / 'warp-gateway.json']
-        users = self.base / 'users'
-        if users.exists() and not users.is_symlink():
-            paths += list(users.glob('*/server.json'))
-        ports = integrated_xhttp_ports(self.base)
-        for path in paths:
-            if path.exists():
-                if path.is_symlink() or path.parent.is_symlink() or path.stat().st_size > 4 * 1024**2:
-                    raise ValueError('Unsafe managed node config')
-                ports.update(tcp_ports(json.loads(path.read_text())))
-        for path in (self.base / 'subscriptions.json', self.base / 'warp-client.json'):
-            if path.exists(): ports.add(port(json.loads(self.read(path))['port']))
-        return ports
+        return managed_reserved_ports(self.base, self.conf, include_users=True, include_haproxy=False, include_xhttp=True, include_udp=False)
 
     def preflight(self, state, old=None, active=False, probe=True):
         reserved = self.reserved()

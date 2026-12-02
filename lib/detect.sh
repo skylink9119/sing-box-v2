@@ -49,7 +49,7 @@ startup_info(){
  services=$(startup_probe systemctl show --no-pager --property=Id,LoadState,ActiveState sing-box.service skybyte-argo-tunnel.service nginx.service skybyte-haproxy.service skybyte-users.service skybyte-sb-xhttp.service) || services=''
  printf '%s\n----------------------------------------------\n' "$YELLOW"
  say "脚本版本：SKYBYTE Manager v$MANAGER_VERSION" "Script version: SKYBYTE Manager v$MANAGER_VERSION"
- say '功能更新：跳跃保留、用户故障隔离、证书与恢复修复；菜单提速' 'Features: hopping preservation, account isolation, certificate/restore fixes; faster menus'
+ say '功能更新：安全加固、低 IO 计量与订阅缓存、IPv6 与异常恢复优化' 'Features: systemd hardening, low-IO metering and subscription caching, IPv6 and recovery fixes'
  say '系统信息：' 'System information:'
  printf '  %s: %s\n' "$(L '操作系统' 'OS')" "$os" "$(L '内核' 'Kernel')" "$kernel" "$(L '处理器架构' 'Architecture')" "$arch" "$(L '虚拟化' 'Virtualization')" "$virtual"
  printf '  IPv4: %s\n  IPv6: %s\n' "${ipv4:-$(L '未检测到' 'Not detected')}" "${ipv6:-$(L '未检测到' 'Not detected')}"
@@ -72,8 +72,39 @@ startup_info(){
  if [[ -f $CONF ]] && command -v openssl >/dev/null; then cert_info=$(certificate_info) || cert_info=$(L '证书检查失败' 'Certificate check failed'); [[ -z $cert_info ]] || warn "$cert_info"; fi
 }
 
-ipcheck(){ notice; confirm "$(L '访问 ipinfo.io 检查 IP 并保存本地报告？' 'Query ipinfo.io and save the IP report locally?')" || return 0; local stamp path; stamp=$(date +%Y%m%d-%H%M%S); path="$REPORT/ip-$stamp.json"; curl -4fsSL --max-time 20 https://ipinfo.io/json >"$path" || { rm -f "$path"; err "$(L 'IP 检测失败' 'IP lookup failed')"; return 1; }; chmod 600 "$path"; python3 -m json.tool "$path"; find "$REPORT" -type f -mtime +30 -delete; say "报告：${path}；不是风险或解锁报告" "Report: $path; not a reputation/unblocking test"; }
-netcheck(){ local stamp path; stamp=$(date +%Y%m%d-%H%M%S); path="$REPORT/net-$stamp.txt"; { echo "date=$(date -Is)"; echo 'route:'; ip route get 1.1.1.1; echo 'DNS:'; getent ahostsv4 github.com | sed -n '1,3p'; echo 'HTTP:'; curl -4 -o /dev/null -sS --max-time 15 -w 'github_https_code=%{http_code} connect=%{time_connect}s total=%{time_total}s\n' https://github.com || :; echo 'TCP listeners:'; ss -lnt '( sport = :443 )'; echo 'UDP listeners:'; ss -lnu '( sport = :443 )'; } | tee "$path"; chmod 600 "$path"; find "$REPORT" -type f -mtime +30 -delete; say '仅为基础连通性，不测三网回程、UDP 丢包或吞吐量' 'Basic connectivity only; no route-back, UDP loss or throughput testing'; }
+ipcheck(){
+ notice
+ confirm "$(L '访问 ipinfo.io 检查 IP 并保存本地报告？' 'Query ipinfo.io and save the IP report locally?')" || return 0
+ local stamp path
+ stamp=$(date +%Y%m%d-%H%M%S)
+ path="$REPORT/ip-$stamp.json"
+ curl -fsSL --max-time 20 https://ipinfo.io/json >"$path" || { rm -f "$path"; err "$(L 'IP 检测失败' 'IP lookup failed')"; return 1; }
+ chmod 600 "$path"
+ python3 -m json.tool "$path"
+ find "$REPORT" -type f -mtime +30 -delete
+ say "报告：${path}；不是风险或解锁报告" "Report: $path; not a reputation/unblocking test"
+}
+netcheck(){
+ local stamp path
+ stamp=$(date +%Y%m%d-%H%M%S)
+ path="$REPORT/net-$stamp.txt"
+ {
+  echo "date=$(date -Is)"
+  echo 'route:'
+  ip route get 1.1.1.1 2>/dev/null || ip -6 route get 2606:4700:4700::1111 2>/dev/null || echo 'no default route'
+  echo 'DNS:'
+  getent ahosts github.com | sed -n '1,3p' || echo 'DNS lookup failed'
+  echo 'HTTP:'
+  curl -o /dev/null -sS --max-time 15 -w 'github_https_code=%{http_code} connect=%{time_connect}s total=%{time_total}s\n' https://github.com || :
+  echo 'TCP listeners:'
+  ss -lnt '( sport = :443 )'
+  echo 'UDP listeners:'
+  ss -lnu '( sport = :443 )'
+ } | tee "$path"
+ chmod 600 "$path"
+ find "$REPORT" -type f -mtime +30 -delete
+ say '仅为基础连通性，不测三网回程、UDP 丢包或吞吐量' 'Basic connectivity only; no route-back, UDP loss or throughput testing'
+}
 protocol_port(){
  python3 - "$CONF" "$1" <<'PY'
 import json,sys

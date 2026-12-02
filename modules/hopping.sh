@@ -16,9 +16,16 @@ hop_disable(){
   if grep -Fxq "ExecStart=/usr/sbin/nft -f $BASE/hop.nft" "$unit"; then nft delete table ip singbox_v2_hop 2>/dev/null || :; fi
  fi
  if [[ -f $META ]]; then python3 - "$META" <<'PY_HOP_OFF'
-import json,sys
-p=sys.argv[1];d=json.load(open(p));d['hop']=False
-with open(p,'w') as f:json.dump(d,f,indent=2)
+import json,os,sys,tempfile
+p=sys.argv[1]
+with open(p) as f: d=json.load(f)
+d['hop']=False
+fd,tmp=tempfile.mkstemp(dir=os.path.dirname(p))
+try:
+ with os.fdopen(fd,'w') as f: json.dump(d,f,indent=2); f.flush(); os.fsync(f.fileno())
+ os.chmod(tmp,0o600); os.replace(tmp,p)
+finally:
+ if os.path.exists(tmp): os.unlink(tmp)
 PY_HOP_OFF
  fi
  say '已关闭托管的端口跳跃；UFW/云防火墙规则请按需要清理。' 'Managed hopping disabled; clean up UFW/provider rules as needed.'
@@ -118,9 +125,16 @@ UNIT
   systemctl stop singbox-v2-hop.service || :; err "$(L '跳跃规则启用失败' 'Hopping enable failed')"; return 1
  fi
  python3 - "$META" "$start" "$end" "$backend" "$target" <<'PY_HOP_ON' || return 1
-import json,sys
-p=sys.argv[1];d=json.load(open(p));d.update(hop=True,hop_start=int(sys.argv[2]),hop_end=int(sys.argv[3]),hop_backend=sys.argv[4],hop_target=int(sys.argv[5]))
-with open(p,'w') as f:json.dump(d,f,indent=2)
+import json,os,sys,tempfile
+p=sys.argv[1]
+with open(p) as f: d=json.load(f)
+d.update(hop=True,hop_start=int(sys.argv[2]),hop_end=int(sys.argv[3]),hop_backend=sys.argv[4],hop_target=int(sys.argv[5]))
+fd,tmp=tempfile.mkstemp(dir=os.path.dirname(p))
+try:
+ with os.fdopen(fd,'w') as f: json.dump(d,f,indent=2); f.flush(); os.fsync(f.fileno())
+ os.chmod(tmp,0o600); os.replace(tmp,p)
+finally:
+ if os.path.exists(tmp): os.unlink(tmp)
 PY_HOP_ON
  if command -v ufw >/dev/null && LC_ALL=C ufw status | grep -q '^Status: active'; then ufw allow "$start:$end/udp" || return 1; fi
  exports || return 1

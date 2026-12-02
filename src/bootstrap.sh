@@ -3,10 +3,14 @@
  set -Eeuo pipefail
  if [[ $(id -u) != 0 ]];then printf 'Please run as root / 请以 root 账户运行\n' >&2;exit 1;fi
  os_id=$(awk -F= '$1=="ID" {gsub(/"/,"",$2);print $2}' "${OS_RELEASE:-/etc/os-release}")
+ os_ver=$(awk -F= '$1=="VERSION_ID" {gsub(/"/,"",$2);print $2}' "${OS_RELEASE:-/etc/os-release}")
  case $os_id in ubuntu|debian) :;; *) printf 'Ubuntu/Debian only / 仅支持 Ubuntu/Debian\n' >&2;exit 1;; esac
  if ! command -v curl >/dev/null 2>&1;then
   printf 'curl not found; installing curl and CA certificates / 未安装 curl，正在安装 curl 与 CA 证书……\n'
   if ! apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=2 --allow-releaseinfo-change-suite update;then
+   if [[ $os_id == debian && $os_ver == 11 ]];then
+    printf 'Debian 11 (Bullseye) is EOL; switch sources to archive.debian.org or install curl first / Debian 11 官方源已归档，请先切换至 archive.debian.org 或手动安装 curl 后重试\n' >&2
+   fi
    printf 'APT refresh failed; download stopped / APT 索引更新失败，已停止下载，请先修复软件源或网络\n' >&2
    exit 1
   fi

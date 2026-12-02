@@ -28,8 +28,7 @@ xhttp_command() (
 # @include modules/xhttp_install.sh
 # @include modules/xhttp_automatic.sh
  helper(){ xhttp_backend "$@"; }
- # Share the parent's APT lock handling and repository compatibility.
- apt_refresh(){ apt_install --download-only --no-install-recommends ca-certificates; }
+ # Parent lib/packages.sh already provides apt_refresh/apt_install with Bullseye archive support.
  install_environment_check(){
   local args=(--project xray --language "$LANGUAGE" --phase environment --os-release "$OS_RELEASE")
   [[ ${1:-} == xhttp-tls ]] || args+=(--reality)

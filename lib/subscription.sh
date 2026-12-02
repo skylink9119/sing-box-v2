@@ -6,7 +6,7 @@ shadowrocket_qr(){
   say '安装二维码工具 qrencode...' 'Installing qrencode...'
   apt_install qrencode || return 1
  fi
- exports >/dev/null || return 1
+ if [[ ${1:-} != --reuse ]]; then exports >/dev/null || return 1; fi
  warn "$(L '二维码包含节点凭据，请勿公开。HY2 自签名节点仍需配置信任证书。' 'QR codes contain node credentials; keep them private. Self-signed HY2 still requires certificate trust.')"
  local link name rows count=0
  rows=$(python3 - "$BASE/shadowrocket-native-nodes.txt" <<'PY_QR_ROWS'

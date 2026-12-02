@@ -20,7 +20,9 @@
 
 ---
 
-# SKYBYTE Manager V2.10.9: modular source architecture
+# SKYBYTE Manager V2.11.0: modular source architecture
+
+**v2.11.0:** Fix managed port conflict checks and recovery, improve subscription caching and account metering, and harden service configuration and IPv6 network checks.
 
 **v2.10.9:** **b → 8** changes Reality, HY2 and XHTTP node ports. New **b → 12** diagnostics inspect services, local TCP/UDP listeners, local TCP connections and remote TCP reachability.
 

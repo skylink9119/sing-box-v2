@@ -16,7 +16,6 @@ uninstall_manager(){
  xhttp_command guard || return 1
  certificate_guard && warp_guard && hop_guard && acme_guard && online_guard && haproxy_guard || return 1
  users_guard || return 1
- need_root
  check_owned || return 1
  argo_guard || return 1
  local unit snap file description managed_certs

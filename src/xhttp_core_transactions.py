@@ -216,28 +216,13 @@ def restore_stage(root, binary, archive_path, ca_file=None):
         raise
 
 
+from src.managed_ports import managed_reserved_ports
+
+
 def shared_port_check(root, wanted):
     base = checked_path(root.parent)
-    reserved = set()
-    configs = [Path(os.environ.get('SKYBYTE_SB_CONF', str(base/'sing-box/config.json'))),
-               base/'argo-server.json', base/'warp-gateway.json']
-    users = base/'users'
-    checked_path(users)
-    if users.exists():
-        configs += list(users.glob('*/server.json'))
-    for path in configs:
-        checked_path(path)
-        if not path.exists():continue
-        if path.stat().st_size > 4*1024*1024:raise ValueError('Managed config too large')
-        cfg = json.loads(path.read_text())
-        reserved.update(i['listen_port'] for i in cfg.get('inbounds', []) if i.get('type') != 'hysteria2')
-        controller = cfg.get('experimental', {}).get('clash_api', {}).get('external_controller', '')
-        if controller:reserved.add(int(controller.rsplit(':', 1)[1]))
-    for name in ['subscriptions.json', 'warp-client.json', 'haproxy/state.json']:
-        path=checked_path(base/name)
-        if not path.exists():continue
-        cfg=json.loads(path.read_text())
-        reserved.update([r['port'] for r in cfg['rules']] if name.startswith('haproxy/') else [cfg['port']])
+    conf = Path(os.environ.get('SKYBYTE_SB_CONF', str(base / 'sing-box/config.json')))
+    reserved = managed_reserved_ports(base, conf, include_users=True, include_haproxy=True, include_xhttp=False, include_udp=False)
     if set(wanted) & reserved:
         raise ValueError('TCP port reserved by sing-box or another managed service / TCP 端口已被 sing-box 或其它托管服务预留，请选择其他端口')
 

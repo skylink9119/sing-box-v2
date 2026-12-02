@@ -5,9 +5,19 @@ firewall_audit(){
   if [[ -f $META ]];then current_mode=$(protocol_mode) || return 1;fi
   if [[ ( $current_mode == 2 || $current_mode == 3 ) && $rules == *'Status: active'* ]]; then
    hy2_port=$(protocol_port hysteria2) || return 1
-   grep -Eq "${hy2_port}/udp[[:space:]]+ALLOW" <<<"$rules" || warn "$(L "未检测到 UDP $hy2_port 放行，请检查规则" "UDP $hy2_port allow rule not detected; inspect rules")"
-   if [[ $(state hop) == True ]]; then
-    grep -F "$(state hop_start):$(state hop_end)/udp" <<<"$rules" | grep -q ALLOW || warn "$(L '未检测到跳跃 UDP 范围放行' 'Hopping UDP range allow rule not detected')"
+   grep -Eq "(^|[[:space:]])${hy2_port}/udp[[:space:]]+ALLOW" <<<"$rules" || warn "$(L "未检测到 UDP $hy2_port 放行，请检查规则" "UDP $hy2_port allow rule not detected; inspect rules")"
+   local hop_info hop_enabled hop_s hop_e
+   hop_info=$(python3 - "$META" <<'PY_HOP_AUDIT'
+import json,sys
+with open(sys.argv[1]) as f: d=json.load(f)
+print(d.get('hop',''))
+print(d.get('hop_start',''))
+print(d.get('hop_end',''))
+PY_HOP_AUDIT
+   ) || return 1
+   { IFS= read -r hop_enabled; IFS= read -r hop_s; IFS= read -r hop_e; } <<< "$hop_info"
+   if [[ $hop_enabled == True ]]; then
+    grep -F "${hop_s}:${hop_e}/udp" <<<"$rules" | grep -q ALLOW || warn "$(L '未检测到跳跃 UDP 范围放行' 'Hopping UDP range allow rule not detected')"
    fi
   fi
  else warn "$(L '未安装 UFW；请检查 nftables 和云防火墙' 'UFW unavailable; inspect nftables and provider firewall')"; fi
@@ -16,14 +26,15 @@ firewall_audit(){
 initialize_server(){
  need_root
  if [[ ! -r $OS_RELEASE ]]; then err "$(L '无法识别操作系统' 'Cannot detect operating system')"; return 1; fi
- # shellcheck source=/dev/null
- . "$OS_RELEASE"
- case "${ID:-}" in
+ local os_id os_pretty
+ os_id=$(awk -F= '$1=="ID" {gsub(/"/,"",$2);print $2}' "$OS_RELEASE")
+ os_pretty=$(awk -F= '$1=="PRETTY_NAME" {gsub(/"/,"",$2);print $2}' "$OS_RELEASE")
+ case "${os_id:-}" in
   ubuntu|debian) ;;
-  *) err "$(L "只支持 Ubuntu/Debian，当前：${ID:-unknown}" "Ubuntu/Debian only; detected ${ID:-unknown}")"; return 1;;
+  *) err "$(L "只支持 Ubuntu/Debian，当前：${os_id:-unknown}" "Ubuntu/Debian only; detected ${os_id:-unknown}")"; return 1;;
  esac
  command -v apt-get >/dev/null || { err "$(L '缺少 apt-get' 'apt-get not found')"; return 1; }
- say "系统：${PRETTY_NAME:-$ID}" "System: ${PRETTY_NAME:-$ID}"
+ say "系统：${os_pretty:-$os_id}" "System: ${os_pretty:-$os_id}"
  say '默认仅安装基础依赖；系统升级和运维工具可单独选择。' 'Installs base dependencies by default; system upgrades and diagnostic tools are optional.'
  say '不会自动启用 UFW、变更 SSH、修改 BBR 或重启系统。' 'Does not enable UFW, change SSH/BBR, or reboot.'
  warn "$(L '升级可能更改内核、SSH 等软件包；建议先做 VPS 快照并保留控制台。' 'Updates may change kernel/SSH; create a snapshot and retain console access.')"
@@ -43,7 +54,7 @@ initialize_server(){
   DEBIAN_FRONTEND=noninteractive apt-get upgrade -y || { err "$(L '系统升级失败；请检查 apt/dpkg 状态' 'Upgrade failed; check apt/dpkg status')"; return 1; }
  fi
  say '安装基础工具...' 'Installing essential tools...'
- apt_install --no-install-recommends "${packages[@]}" || { err "$(L '工具安装失败' 'Tool installation failed')"; return 1; }
+ SKYBYTE_APT_REFRESHED=1 apt_install --no-install-recommends "${packages[@]}" || { err "$(L '工具安装失败' 'Tool installation failed')"; return 1; }
  say '检测时间同步服务...' 'Checking time synchronization...'
  if command -v timedatectl >/dev/null 2>&1; then timedatectl status --no-pager 2>/dev/null || :; fi
  # Do not forcibly disable an existing time-sync daemon.
@@ -57,9 +68,9 @@ initialize_server(){
  fi
  say '========== 只读检查 ==========' '========== Read-only checks =========='
  echo 'DNS github.com:'
- getent ahostsv4 github.com | sed -n '1,3p' || say 'DNS 解析失败' 'DNS resolution failed'
+ getent ahosts github.com | sed -n '1,3p' || say 'DNS 解析失败' 'DNS resolution failed'
  say 'GitHub HTTPS:' 'GitHub HTTPS:'
- curl -4sS -I -L --connect-timeout 8 --max-time 18 -o /dev/null -w 'HTTP %{http_code}\n' https://github.com || warn "$(L 'HTTPS 无法连接' 'HTTPS connection failed')"
+ curl -sS -I -L --connect-timeout 8 --max-time 18 -o /dev/null -w 'HTTP %{http_code}\n' https://github.com || warn "$(L 'HTTPS 无法连接' 'HTTPS connection failed')"
  say 'SSH 监听端口（仅查看）：' 'SSH listening ports (read-only):'
  ss -ltnp | grep -E 'sshd|:22[[:space:]]' || say '未识别 sshd 监听，请自行核实实际 SSH 端口' 'Could not identify sshd; verify actual SSH port'
  say 'UFW 状态（没有自动开启）：' 'UFW status (not enabled automatically):'

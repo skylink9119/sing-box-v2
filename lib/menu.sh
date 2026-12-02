@@ -306,7 +306,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     load_language;LANGUAGE_CHOICE=${LANGUAGE_CHOICE:-zh_CN}
     port_check_tcp "$2" "$3";exit $?;;
   --subscription-serve) need_root;online_guard && online_engine serve;exit $?;;
-  --subscription-export) need_root;[[ $# == 2 ]] || exit 1;require_cmd flock || exit 1;exec 9>"$LOCK";flock -s -w 10 9 || exit 1;online_guard && users_guard && users_export "$2" >/dev/null;exit $?;;
+  --subscription-export) need_root;[[ $# == 2 ]] || exit 1;require_cmd flock || exit 1;[[ ! -L $LOCK && ( ! -e $LOCK || -f $LOCK ) ]] || exit 1;exec 9>"$LOCK";flock -s -w 10 9 || exit 1;online_guard && users_guard && users_export "$2" >/dev/null;exit $?;;
   --users-watch) need_root; load_language; LANGUAGE_CHOICE=${LANGUAGE_CHOICE:-en_US}; users_engine watch; exit $?;;
   --argo-run) need_root; load_language; LANGUAGE_CHOICE=${LANGUAGE_CHOICE:-en_US}; argo_run; exit $?;;
   --argo-export) need_root; load_language; LANGUAGE_CHOICE=${LANGUAGE_CHOICE:-en_US}; exports; exit $?;;

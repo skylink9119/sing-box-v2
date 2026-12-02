@@ -1,5 +1,5 @@
 """Private token subscriptions served over TLS. Never expose server configs or controller keys."""
-import copy,hmac,http.server,json,os,pathlib,re,secrets,socket,socketserver,ssl,subprocess,sys,tempfile,threading,time,urllib.parse
+import hmac,http.server,json,os,pathlib,re,secrets,socket,socketserver,ssl,subprocess,sys,tempfile,threading,time,urllib.parse
 OWNER='SKYBYTE HTTPS subscriptions v1'
 FORMATS={'shadowrocket':'shadowrocket-native-subscription.txt','v2rayn':'v2rayn-subscription.txt','clash':'clash-verge.yaml','singbox':'sing-box-client.json'}
 
@@ -46,9 +46,29 @@ def links(d,uid):
 
 def handler(base,manager,exporter=None):
  base=pathlib.Path(base)
+ locks_guard=threading.Lock();uid_locks={}
+ def uid_lock(uid):
+  with locks_guard:
+   lock=uid_locks.get(uid)
+   if lock is None:lock=threading.Lock();uid_locks[uid]=lock
+   return lock
+ def export_fresh(uid):
+  user_dir=base/'users'/uid
+  sources=[base/'state.json',base/'users.json',user_dir/'server.json',pathlib.Path('/etc/sing-box/config.json'),base/'argo-state.json']
+  latest_src=0
+  for src in sources:
+   if src.is_symlink():return False
+   if src.is_file():latest_src=max(latest_src,src.stat().st_mtime_ns)
+  if latest_src==0:return False
+  for name in FORMATS.values():
+   target=user_dir/name
+   if target.is_symlink() or not target.is_file() or target.stat().st_mtime_ns<latest_src:return False
+  return True
  def export(uid):
-  r=subprocess.run(['/bin/bash',str(manager),'--subscription-export',uid],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=20)
-  if r.returncode:raise ValueError('Export generation failed')
+  with uid_lock(uid):
+   if export_fresh(uid):return
+   r=subprocess.run(['/bin/bash',str(manager),'--subscription-export',uid],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=20)
+   if r.returncode:raise ValueError('Export generation failed')
  export=exporter or export
  class Handler(http.server.BaseHTTPRequestHandler):
   protocol_version='HTTP/1.1';server_version='SKYBYTE';sys_version=''

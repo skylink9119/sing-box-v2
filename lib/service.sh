@@ -6,17 +6,19 @@ download_binary(){
  if [[ -n ${SKYBYTE_ASSET_DIR:-} ]];then rescue_engine asset "$SKYBYTE_ASSET_DIR" sing-box "$version" "$(uname -m)" "$target";return $?;fi
  tmp=$(mktemp -d) || return 1
  asset="sing-box-$version-linux-$arch.tar.gz"
- if ! curl -q -fsSL --connect-timeout 10 --proto '=https' --proto-redir '=https' --retry 2 --max-time 180 "https://github.com/SagerNet/sing-box/releases/download/v$version/$asset" -o "$tmp/$asset" ||
-    ! curl -q -fsSL --connect-timeout 10 --proto '=https' --proto-redir '=https' --retry 2 --max-time 30 "https://api.github.com/repos/SagerNet/sing-box/releases/tags/v$version" -o "$tmp/release.json"; then rm -rf "$tmp"; return 1; fi
+ if ! curl -q -fsSL --connect-timeout 10 --proto '=https' --proto-redir '=https' --retry 2 --max-time 30 "https://api.github.com/repos/SagerNet/sing-box/releases/tags/v$version" -o "$tmp/release.json"; then rm -rf "$tmp"; return 1; fi
  sum=$(python3 - "$tmp/release.json" "$asset" <<'PY'
 import json,sys
-r=json.load(open(sys.argv[1])); assert not r['draft'] and not r['prerelease']
+with open(sys.argv[1]) as f: r=json.load(f)
+assert not r['draft'] and not r['prerelease']
 a=next(a for a in r['assets'] if a['name']==sys.argv[2])
 digest=a.get('digest') or ''; assert digest.startswith('sha256:')
 print(digest.split(':',1)[1])
 PY
  ) || { rm -rf "$tmp"; return 1; }
- if [[ ! $sum =~ ^[a-fA-F0-9]{64}$ ]] || ! printf '%s  %s\n' "$sum" "$tmp/$asset" | sha256sum -c - >/dev/null; then rm -rf "$tmp"; return 1; fi
+ if [[ ! $sum =~ ^[a-fA-F0-9]{64}$ ]] ||
+    ! curl -q -fsSL --connect-timeout 10 --proto '=https' --proto-redir '=https' --retry 2 --max-time 180 "https://github.com/SagerNet/sing-box/releases/download/v$version/$asset" -o "$tmp/$asset" ||
+    ! printf '%s  %s\n' "$sum" "$tmp/$asset" | sha256sum -c - >/dev/null; then rm -rf "$tmp"; return 1; fi
  tar -xzf "$tmp/$asset" -C "$tmp" || { rm -rf "$tmp"; return 1; }
  command install -m 755 "$tmp/sing-box-$version-linux-$arch/sing-box" "$target"
  local rc=$?; rm -rf "$tmp"; return "$rc"
@@ -31,6 +33,12 @@ ExecStart=$BIN run -c $CONF
 Restart=on-failure
 RestartSec=3
 LimitNOFILE=1048576
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 [Install]
 WantedBy=multi-user.target
 EOF
@@ -89,7 +97,7 @@ apply_update(){
  "$candidate" check -c "$CONF" || { rm -f "$candidate"; return 1; }
  if [[ -f $BASE/argo-server.json ]]; then "$candidate" check -c "$BASE/argo-server.json" || { rm -f "$candidate"; return 1; }; fi
  if [[ -f $BASE/users.json ]]; then if ! users_guard || ! users_engine validate "$candidate"; then rm -f "$candidate"; return 1; fi; fi
- command install -m 755 "$candidate" "$BIN" || return 1; rm -f "$candidate"
+ if ! command install -m 755 "$candidate" "$BIN"; then rm -f "$candidate"; return 1; fi; rm -f "$candidate"
  if ! managed_restart; then
   command install -m 755 "$snap/sing-box.bin" "$BIN"; warp_restore_snapshot "$snap" || :; admin_restart || :; argo_restore_snapshot "$snap" || :; users_restore_snapshot "$snap" || :
   err "$(L '更新失败，已恢复原二进制' 'Update failed; original binary restored')"; return 1

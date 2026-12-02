@@ -8,7 +8,7 @@
 set -Eeuo pipefail
 umask 077
 SCRIPT_PATH="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/$(basename -- "${BASH_SOURCE[0]}")"
-MANAGER_VERSION=2.10.9
+MANAGER_VERSION=2.11.0
 CORE_RECOMMENDED=1.14.4
 BASE=/etc/singbox-v2
 CONF=/etc/sing-box/config.json
@@ -164,7 +164,7 @@ apt_refresh(){
 }
 apt_install() (
  local log status
- apt_refresh || return 1
+ if [[ ${SKYBYTE_APT_REFRESHED:-0} != 1 ]];then apt_refresh || return 1;fi
  log=$(mktemp "${TMPDIR:-/tmp}/skybyte-apt.XXXXXX") || return 1
  trap 'rm -f -- "$log"' EXIT
  if DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" > "$log" 2>&1;then cat "$log";return 0;else status=$?;fi
@@ -175,51 +175,6 @@ apt_install() (
   # Some archive CDN edges cache an earlier 404 even while the package exists.
   DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" -o Acquire::http::No-Cache=true -o Acquire::https::No-Cache=true || return 1
  else return "$status";fi
-)
-
-debian_security_update() (
- need_root
- local distro codename suite work preview
- distro=$(awk -F= '$1=="ID" {gsub(/"/,"",$2);print $2}' "$OS_RELEASE") || return 1
- codename=$(awk -F= '$1=="VERSION_CODENAME" {gsub(/"/,"",$2);print $2}' "$OS_RELEASE") || return 1
- if [[ $distro != debian || ( $codename != bookworm && $codename != trixie ) ]];then
-  say '此菜单支持 Debian 12（bookworm）和 Debian 13（trixie）。' 'This menu supports Debian 12 (bookworm) and Debian 13 (trixie).'
-  return 0
- fi
- require_cmd apt-get || return 1
- local keyring=/usr/share/keyrings/debian-archive-keyring.gpg
- if [[ ! -r $keyring ]];then
-  err "$(L '缺少 Debian 官方归档签名密钥，请先修复 debian-archive-keyring。' 'Debian archive keyring missing. Repair debian-archive-keyring first.')"
-  return 1
- fi
- suite=$codename-security
- work=$(mktemp -d /tmp/skybyte-debian-security.XXXXXX) || return 1
- trap 'rm -rf -- "$work"' EXIT
- # APT's _apt sandbox must be able to traverse this directory to fetch indexes.
- chmod 0755 "$work" && mkdir -m 0755 "$work/lists" || return 1
- printf 'deb [signed-by=%s] https://deb.debian.org/debian-security %s main contrib non-free non-free-firmware\n' "$keyring" "$suite" > "$work/security.list" || return 1
- local -a apt_options=(
-  -o "Dir::Etc::sourcelist=$work/security.list" -o Dir::Etc::sourceparts=-
-  -o "Dir::State::lists=$work/lists" -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=
-  -o APT::Default-Release= -o Acquire::Check-Valid-Until=true
-  -o APT::Get::AutomaticRemove=false -o APT::Ignore-Hold=false
- )
- local -a upgrade_options=(--with-new-pkgs --no-remove --no-install-recommends)
- say "正在检查 Debian 安全仓库（${suite}）……" "Checking the Debian security archive (${suite})..."
- apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any -o Acquire::Retries=2 update || return 1
- preview=$(LC_ALL=C apt-get "${apt_options[@]}" "${upgrade_options[@]}" -s upgrade) || return 1
- printf '%s\n' "$preview"
- if ! grep -q '^Inst ' <<< "$preview";then
-  say '当前没有可直接安装的安全更新。上面列出的暂缓软件包请另行检查。' 'No security updates can be installed now. Review any packages listed as kept back.'
-  return 0
- fi
- warn "$(L '软件包更新可能重启相关服务。' 'Package updates may restart affected services.')"
- confirm "$(L '安装上面列出的 Debian 安全更新？' 'Install the Debian security updates listed above?')" || return 0
- apt-get "${apt_options[@]}" "${upgrade_options[@]}" -o DPkg::Lock::Timeout=30 -y upgrade || return 1
- ok "$(L 'Debian 安全更新已执行。' 'Debian security update completed.')"
- if [[ -f /run/reboot-required ]];then
-  warn "$(L '系统提示需要重启，请选择合适时间手动重启。' 'The system requests a reboot. Schedule a manual reboot when convenient.')"
- fi
 )
 # Own only /usr/local/bin/sb; never replace the system lrzsz sender at /usr/bin/sb.
 MANAGER_SHORTCUT=${MANAGER_SHORTCUT:-/usr/local/bin/sb}
@@ -371,7 +326,7 @@ startup_info(){
  services=$(startup_probe systemctl show --no-pager --property=Id,LoadState,ActiveState sing-box.service skybyte-argo-tunnel.service nginx.service skybyte-haproxy.service skybyte-users.service skybyte-sb-xhttp.service) || services=''
  printf '%s\n----------------------------------------------\n' "$YELLOW"
  say "脚本版本：SKYBYTE Manager v$MANAGER_VERSION" "Script version: SKYBYTE Manager v$MANAGER_VERSION"
- say '功能更新：跳跃保留、用户故障隔离、证书与恢复修复；菜单提速' 'Features: hopping preservation, account isolation, certificate/restore fixes; faster menus'
+ say '功能更新：安全加固、低 IO 计量与订阅缓存、IPv6 与异常恢复优化' 'Features: systemd hardening, low-IO metering and subscription caching, IPv6 and recovery fixes'
  say '系统信息：' 'System information:'
  printf '  %s: %s\n' "$(L '操作系统' 'OS')" "$os" "$(L '内核' 'Kernel')" "$kernel" "$(L '处理器架构' 'Architecture')" "$arch" "$(L '虚拟化' 'Virtualization')" "$virtual"
  printf '  IPv4: %s\n  IPv6: %s\n' "${ipv4:-$(L '未检测到' 'Not detected')}" "${ipv6:-$(L '未检测到' 'Not detected')}"
@@ -394,8 +349,39 @@ startup_info(){
  if [[ -f $CONF ]] && command -v openssl >/dev/null; then cert_info=$(certificate_info) || cert_info=$(L '证书检查失败' 'Certificate check failed'); [[ -z $cert_info ]] || warn "$cert_info"; fi
 }
 
-ipcheck(){ notice; confirm "$(L '访问 ipinfo.io 检查 IP 并保存本地报告？' 'Query ipinfo.io and save the IP report locally?')" || return 0; local stamp path; stamp=$(date +%Y%m%d-%H%M%S); path="$REPORT/ip-$stamp.json"; curl -4fsSL --max-time 20 https://ipinfo.io/json >"$path" || { rm -f "$path"; err "$(L 'IP 检测失败' 'IP lookup failed')"; return 1; }; chmod 600 "$path"; python3 -m json.tool "$path"; find "$REPORT" -type f -mtime +30 -delete; say "报告：${path}；不是风险或解锁报告" "Report: $path; not a reputation/unblocking test"; }
-netcheck(){ local stamp path; stamp=$(date +%Y%m%d-%H%M%S); path="$REPORT/net-$stamp.txt"; { echo "date=$(date -Is)"; echo 'route:'; ip route get 1.1.1.1; echo 'DNS:'; getent ahostsv4 github.com | sed -n '1,3p'; echo 'HTTP:'; curl -4 -o /dev/null -sS --max-time 15 -w 'github_https_code=%{http_code} connect=%{time_connect}s total=%{time_total}s\n' https://github.com || :; echo 'TCP listeners:'; ss -lnt '( sport = :443 )'; echo 'UDP listeners:'; ss -lnu '( sport = :443 )'; } | tee "$path"; chmod 600 "$path"; find "$REPORT" -type f -mtime +30 -delete; say '仅为基础连通性，不测三网回程、UDP 丢包或吞吐量' 'Basic connectivity only; no route-back, UDP loss or throughput testing'; }
+ipcheck(){
+ notice
+ confirm "$(L '访问 ipinfo.io 检查 IP 并保存本地报告？' 'Query ipinfo.io and save the IP report locally?')" || return 0
+ local stamp path
+ stamp=$(date +%Y%m%d-%H%M%S)
+ path="$REPORT/ip-$stamp.json"
+ curl -fsSL --max-time 20 https://ipinfo.io/json >"$path" || { rm -f "$path"; err "$(L 'IP 检测失败' 'IP lookup failed')"; return 1; }
+ chmod 600 "$path"
+ python3 -m json.tool "$path"
+ find "$REPORT" -type f -mtime +30 -delete
+ say "报告：${path}；不是风险或解锁报告" "Report: $path; not a reputation/unblocking test"
+}
+netcheck(){
+ local stamp path
+ stamp=$(date +%Y%m%d-%H%M%S)
+ path="$REPORT/net-$stamp.txt"
+ {
+  echo "date=$(date -Is)"
+  echo 'route:'
+  ip route get 1.1.1.1 2>/dev/null || ip -6 route get 2606:4700:4700::1111 2>/dev/null || echo 'no default route'
+  echo 'DNS:'
+  getent ahosts github.com | sed -n '1,3p' || echo 'DNS lookup failed'
+  echo 'HTTP:'
+  curl -o /dev/null -sS --max-time 15 -w 'github_https_code=%{http_code} connect=%{time_connect}s total=%{time_total}s\n' https://github.com || :
+  echo 'TCP listeners:'
+  ss -lnt '( sport = :443 )'
+  echo 'UDP listeners:'
+  ss -lnu '( sport = :443 )'
+ } | tee "$path"
+ chmod 600 "$path"
+ find "$REPORT" -type f -mtime +30 -delete
+ say '仅为基础连通性，不测三网回程、UDP 丢包或吞吐量' 'Basic connectivity only; no route-back, UDP loss or throughput testing'
+}
 protocol_port(){
  python3 - "$CONF" "$1" <<'PY'
 import json,sys
@@ -526,17 +512,19 @@ download_binary(){
  if [[ -n ${SKYBYTE_ASSET_DIR:-} ]];then rescue_engine asset "$SKYBYTE_ASSET_DIR" sing-box "$version" "$(uname -m)" "$target";return $?;fi
  tmp=$(mktemp -d) || return 1
  asset="sing-box-$version-linux-$arch.tar.gz"
- if ! curl -q -fsSL --connect-timeout 10 --proto '=https' --proto-redir '=https' --retry 2 --max-time 180 "https://github.com/SagerNet/sing-box/releases/download/v$version/$asset" -o "$tmp/$asset" ||
-    ! curl -q -fsSL --connect-timeout 10 --proto '=https' --proto-redir '=https' --retry 2 --max-time 30 "https://api.github.com/repos/SagerNet/sing-box/releases/tags/v$version" -o "$tmp/release.json"; then rm -rf "$tmp"; return 1; fi
+ if ! curl -q -fsSL --connect-timeout 10 --proto '=https' --proto-redir '=https' --retry 2 --max-time 30 "https://api.github.com/repos/SagerNet/sing-box/releases/tags/v$version" -o "$tmp/release.json"; then rm -rf "$tmp"; return 1; fi
  sum=$(python3 - "$tmp/release.json" "$asset" <<'PY'
 import json,sys
-r=json.load(open(sys.argv[1])); assert not r['draft'] and not r['prerelease']
+with open(sys.argv[1]) as f: r=json.load(f)
+assert not r['draft'] and not r['prerelease']
 a=next(a for a in r['assets'] if a['name']==sys.argv[2])
 digest=a.get('digest') or ''; assert digest.startswith('sha256:')
 print(digest.split(':',1)[1])
 PY
  ) || { rm -rf "$tmp"; return 1; }
- if [[ ! $sum =~ ^[a-fA-F0-9]{64}$ ]] || ! printf '%s  %s\n' "$sum" "$tmp/$asset" | sha256sum -c - >/dev/null; then rm -rf "$tmp"; return 1; fi
+ if [[ ! $sum =~ ^[a-fA-F0-9]{64}$ ]] ||
+    ! curl -q -fsSL --connect-timeout 10 --proto '=https' --proto-redir '=https' --retry 2 --max-time 180 "https://github.com/SagerNet/sing-box/releases/download/v$version/$asset" -o "$tmp/$asset" ||
+    ! printf '%s  %s\n' "$sum" "$tmp/$asset" | sha256sum -c - >/dev/null; then rm -rf "$tmp"; return 1; fi
  tar -xzf "$tmp/$asset" -C "$tmp" || { rm -rf "$tmp"; return 1; }
  command install -m 755 "$tmp/sing-box-$version-linux-$arch/sing-box" "$target"
  local rc=$?; rm -rf "$tmp"; return "$rc"
@@ -551,6 +539,12 @@ ExecStart=$BIN run -c $CONF
 Restart=on-failure
 RestartSec=3
 LimitNOFILE=1048576
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 [Install]
 WantedBy=multi-user.target
 EOF
@@ -609,7 +603,7 @@ apply_update(){
  "$candidate" check -c "$CONF" || { rm -f "$candidate"; return 1; }
  if [[ -f $BASE/argo-server.json ]]; then "$candidate" check -c "$BASE/argo-server.json" || { rm -f "$candidate"; return 1; }; fi
  if [[ -f $BASE/users.json ]]; then if ! users_guard || ! users_engine validate "$candidate"; then rm -f "$candidate"; return 1; fi; fi
- command install -m 755 "$candidate" "$BIN" || return 1; rm -f "$candidate"
+ if ! command install -m 755 "$candidate" "$BIN"; then rm -f "$candidate"; return 1; fi; rm -f "$candidate"
  if ! managed_restart; then
   command install -m 755 "$snap/sing-box.bin" "$BIN"; warp_restore_snapshot "$snap" || :; admin_restart || :; argo_restore_snapshot "$snap" || :; users_restore_snapshot "$snap" || :
   err "$(L '更新失败，已恢复原二进制' 'Update failed; original binary restored')"; return 1
@@ -721,9 +715,19 @@ firewall_audit(){
   if [[ -f $META ]];then current_mode=$(protocol_mode) || return 1;fi
   if [[ ( $current_mode == 2 || $current_mode == 3 ) && $rules == *'Status: active'* ]]; then
    hy2_port=$(protocol_port hysteria2) || return 1
-   grep -Eq "${hy2_port}/udp[[:space:]]+ALLOW" <<<"$rules" || warn "$(L "未检测到 UDP $hy2_port 放行，请检查规则" "UDP $hy2_port allow rule not detected; inspect rules")"
-   if [[ $(state hop) == True ]]; then
-    grep -F "$(state hop_start):$(state hop_end)/udp" <<<"$rules" | grep -q ALLOW || warn "$(L '未检测到跳跃 UDP 范围放行' 'Hopping UDP range allow rule not detected')"
+   grep -Eq "(^|[[:space:]])${hy2_port}/udp[[:space:]]+ALLOW" <<<"$rules" || warn "$(L "未检测到 UDP $hy2_port 放行，请检查规则" "UDP $hy2_port allow rule not detected; inspect rules")"
+   local hop_info hop_enabled hop_s hop_e
+   hop_info=$(python3 - "$META" <<'PY_HOP_AUDIT'
+import json,sys
+with open(sys.argv[1]) as f: d=json.load(f)
+print(d.get('hop',''))
+print(d.get('hop_start',''))
+print(d.get('hop_end',''))
+PY_HOP_AUDIT
+   ) || return 1
+   { IFS= read -r hop_enabled; IFS= read -r hop_s; IFS= read -r hop_e; } <<< "$hop_info"
+   if [[ $hop_enabled == True ]]; then
+    grep -F "${hop_s}:${hop_e}/udp" <<<"$rules" | grep -q ALLOW || warn "$(L '未检测到跳跃 UDP 范围放行' 'Hopping UDP range allow rule not detected')"
    fi
   fi
  else warn "$(L '未安装 UFW；请检查 nftables 和云防火墙' 'UFW unavailable; inspect nftables and provider firewall')"; fi
@@ -732,14 +736,15 @@ firewall_audit(){
 initialize_server(){
  need_root
  if [[ ! -r $OS_RELEASE ]]; then err "$(L '无法识别操作系统' 'Cannot detect operating system')"; return 1; fi
- # shellcheck source=/dev/null
- . "$OS_RELEASE"
- case "${ID:-}" in
+ local os_id os_pretty
+ os_id=$(awk -F= '$1=="ID" {gsub(/"/,"",$2);print $2}' "$OS_RELEASE")
+ os_pretty=$(awk -F= '$1=="PRETTY_NAME" {gsub(/"/,"",$2);print $2}' "$OS_RELEASE")
+ case "${os_id:-}" in
   ubuntu|debian) ;;
-  *) err "$(L "只支持 Ubuntu/Debian，当前：${ID:-unknown}" "Ubuntu/Debian only; detected ${ID:-unknown}")"; return 1;;
+  *) err "$(L "只支持 Ubuntu/Debian，当前：${os_id:-unknown}" "Ubuntu/Debian only; detected ${os_id:-unknown}")"; return 1;;
  esac
  command -v apt-get >/dev/null || { err "$(L '缺少 apt-get' 'apt-get not found')"; return 1; }
- say "系统：${PRETTY_NAME:-$ID}" "System: ${PRETTY_NAME:-$ID}"
+ say "系统：${os_pretty:-$os_id}" "System: ${os_pretty:-$os_id}"
  say '默认仅安装基础依赖；系统升级和运维工具可单独选择。' 'Installs base dependencies by default; system upgrades and diagnostic tools are optional.'
  say '不会自动启用 UFW、变更 SSH、修改 BBR 或重启系统。' 'Does not enable UFW, change SSH/BBR, or reboot.'
  warn "$(L '升级可能更改内核、SSH 等软件包；建议先做 VPS 快照并保留控制台。' 'Updates may change kernel/SSH; create a snapshot and retain console access.')"
@@ -759,7 +764,7 @@ initialize_server(){
   DEBIAN_FRONTEND=noninteractive apt-get upgrade -y || { err "$(L '系统升级失败；请检查 apt/dpkg 状态' 'Upgrade failed; check apt/dpkg status')"; return 1; }
  fi
  say '安装基础工具...' 'Installing essential tools...'
- apt_install --no-install-recommends "${packages[@]}" || { err "$(L '工具安装失败' 'Tool installation failed')"; return 1; }
+ SKYBYTE_APT_REFRESHED=1 apt_install --no-install-recommends "${packages[@]}" || { err "$(L '工具安装失败' 'Tool installation failed')"; return 1; }
  say '检测时间同步服务...' 'Checking time synchronization...'
  if command -v timedatectl >/dev/null 2>&1; then timedatectl status --no-pager 2>/dev/null || :; fi
  # Do not forcibly disable an existing time-sync daemon.
@@ -773,9 +778,9 @@ initialize_server(){
  fi
  say '========== 只读检查 ==========' '========== Read-only checks =========='
  echo 'DNS github.com:'
- getent ahostsv4 github.com | sed -n '1,3p' || say 'DNS 解析失败' 'DNS resolution failed'
+ getent ahosts github.com | sed -n '1,3p' || say 'DNS 解析失败' 'DNS resolution failed'
  say 'GitHub HTTPS:' 'GitHub HTTPS:'
- curl -4sS -I -L --connect-timeout 8 --max-time 18 -o /dev/null -w 'HTTP %{http_code}\n' https://github.com || warn "$(L 'HTTPS 无法连接' 'HTTPS connection failed')"
+ curl -sS -I -L --connect-timeout 8 --max-time 18 -o /dev/null -w 'HTTP %{http_code}\n' https://github.com || warn "$(L 'HTTPS 无法连接' 'HTTPS connection failed')"
  say 'SSH 监听端口（仅查看）：' 'SSH listening ports (read-only):'
  ss -ltnp | grep -E 'sshd|:22[[:space:]]' || say '未识别 sshd 监听，请自行核实实际 SSH 端口' 'Could not identify sshd; verify actual SSH port'
  say 'UFW 状态（没有自动开启）：' 'UFW status (not enabled automatically):'
@@ -970,7 +975,7 @@ PY_NODE_PARAMETERS
 }
 exports() (
  check_owned || return
- if command -v flock >/dev/null; then exec 8>"$BASE/export.lock"; flock 8; fi
+ if command -v flock >/dev/null; then [[ ! -L $BASE/export.lock && ( ! -e $BASE/export.lock || -f $BASE/export.lock ) ]] || return 1; exec 8>"$BASE/export.lock"; flock 8; fi
  python3 - "$META" "$BASE" "$CONF" "${LANGUAGE_CHOICE:-zh_CN}" <<'PY'
 import copy,ipaddress,base64,json,os,sys,urllib.parse,subprocess,plistlib,uuid,re,tempfile
 s=json.load(open(sys.argv[1]));base=sys.argv[2];ip=s['ip']
@@ -1040,8 +1045,11 @@ def write(name,content):
  path=os.path.join(base,name)
  if os.path.islink(path):raise ValueError('Export symlink')
  fd,tmp=tempfile.mkstemp(dir=base)
- with os.fdopen(fd,'wb' if isinstance(content,bytes) else 'w') as f:f.write(content);f.flush();os.fsync(f.fileno())
- os.replace(tmp,path)
+ try:
+  with os.fdopen(fd,'wb' if isinstance(content,bytes) else 'w') as f:f.write(content);f.flush();os.fsync(f.fileno())
+  os.replace(tmp,path)
+ finally:
+  if os.path.exists(tmp):os.unlink(tmp)
  return path
 node_text='\n'.join(links)+'\n'
 subscription_text=base64.b64encode(node_text.encode()).decode()+'\n'
@@ -1136,6 +1144,7 @@ trust_files=[]
 # Remove obsolete public trust exports, so a changed certificate cannot leave stale instructions.
 for name in ['hy2-client-ca.pem','hy2-client-ca.cer','hy2-client-ca.mobileconfig']:
  path=os.path.join(base,name)
+ if os.path.islink(path):raise ValueError('Export symlink')
  if os.path.isfile(path): os.remove(path)
 if cert_pem:
  write('hy2-client-ca.pem',cert_pem)
@@ -1245,7 +1254,7 @@ shadowrocket_qr(){
   say '安装二维码工具 qrencode...' 'Installing qrencode...'
   apt_install qrencode || return 1
  fi
- exports >/dev/null || return 1
+ if [[ ${1:-} != --reuse ]]; then exports >/dev/null || return 1; fi
  warn "$(L '二维码包含节点凭据，请勿公开。HY2 自签名节点仍需配置信任证书。' 'QR codes contain node credentials; keep them private. Self-signed HY2 still requires certificate trust.')"
  local link name rows count=0
  rows=$(python3 - "$BASE/shadowrocket-native-nodes.txt" <<'PY_QR_ROWS'
@@ -1874,9 +1883,16 @@ hop_disable(){
   if grep -Fxq "ExecStart=/usr/sbin/nft -f $BASE/hop.nft" "$unit"; then nft delete table ip singbox_v2_hop 2>/dev/null || :; fi
  fi
  if [[ -f $META ]]; then python3 - "$META" <<'PY_HOP_OFF'
-import json,sys
-p=sys.argv[1];d=json.load(open(p));d['hop']=False
-with open(p,'w') as f:json.dump(d,f,indent=2)
+import json,os,sys,tempfile
+p=sys.argv[1]
+with open(p) as f: d=json.load(f)
+d['hop']=False
+fd,tmp=tempfile.mkstemp(dir=os.path.dirname(p))
+try:
+ with os.fdopen(fd,'w') as f: json.dump(d,f,indent=2); f.flush(); os.fsync(f.fileno())
+ os.chmod(tmp,0o600); os.replace(tmp,p)
+finally:
+ if os.path.exists(tmp): os.unlink(tmp)
 PY_HOP_OFF
  fi
  say '已关闭托管的端口跳跃；UFW/云防火墙规则请按需要清理。' 'Managed hopping disabled; clean up UFW/provider rules as needed.'
@@ -1976,9 +1992,16 @@ UNIT
   systemctl stop singbox-v2-hop.service || :; err "$(L '跳跃规则启用失败' 'Hopping enable failed')"; return 1
  fi
  python3 - "$META" "$start" "$end" "$backend" "$target" <<'PY_HOP_ON' || return 1
-import json,sys
-p=sys.argv[1];d=json.load(open(p));d.update(hop=True,hop_start=int(sys.argv[2]),hop_end=int(sys.argv[3]),hop_backend=sys.argv[4],hop_target=int(sys.argv[5]))
-with open(p,'w') as f:json.dump(d,f,indent=2)
+import json,os,sys,tempfile
+p=sys.argv[1]
+with open(p) as f: d=json.load(f)
+d.update(hop=True,hop_start=int(sys.argv[2]),hop_end=int(sys.argv[3]),hop_backend=sys.argv[4],hop_target=int(sys.argv[5]))
+fd,tmp=tempfile.mkstemp(dir=os.path.dirname(p))
+try:
+ with os.fdopen(fd,'w') as f: json.dump(d,f,indent=2); f.flush(); os.fsync(f.fileno())
+ os.chmod(tmp,0o600); os.replace(tmp,p)
+finally:
+ if os.path.exists(tmp): os.unlink(tmp)
 PY_HOP_ON
  if command -v ufw >/dev/null && LC_ALL=C ufw status | grep -q '^Status: active'; then ufw allow "$start:$end/udp" || return 1; fi
  exports || return 1
@@ -2126,6 +2149,66 @@ def integrated_xhttp_ports(base):
         ports.add(p)
     return ports
 
+
+def managed_reserved_ports(base, conf, *, include_users=True, include_haproxy=True, include_xhttp=True, include_udp=False):
+    """Collect reserved (proto, port) or TCP port integers across managed services."""
+    from pathlib import Path
+    import json, re
+    base = Path(base)
+    if base.is_symlink():
+        raise ValueError('Unsafe managed base')
+    def load(path):
+        if path.is_symlink() or path.parent.is_symlink() or not path.is_file() or path.stat().st_size > 4 * 1024 * 1024:
+            raise ValueError('Unsafe managed node config')
+        return json.loads(path.read_text())
+    def valid_port(value):
+        if type(value) is not int or not 1 <= value <= 65535:
+            raise ValueError('Invalid managed port')
+        return value
+    reserved = set()
+    def add(proto, number):
+        number = valid_port(number)
+        if include_udp:
+            reserved.add((proto, number))
+        elif proto == 'tcp':
+            reserved.add(number)
+    if include_xhttp:
+        for number in integrated_xhttp_ports(base):
+            add('tcp', number)
+    configs = [Path(conf), base / 'argo-server.json', base / 'warp-gateway.json']
+    if include_users:
+        users = base / 'users'
+        if users.is_symlink():
+            raise ValueError('Unsafe managed users directory')
+        if users.exists():
+            configs += list(users.glob('*/server.json'))
+    for path in configs:
+        if not path.exists() and not path.is_symlink():
+            continue
+        cfg = load(path)
+        for node in cfg.get('inbounds', []):
+            if node.get('listen_port') is not None:
+                add('udp' if node.get('type') == 'hysteria2' else 'tcp', node['listen_port'])
+        controller = cfg.get('experimental', {}).get('clash_api', {}).get('external_controller', '')
+        if controller:
+            match = re.search(r':([0-9]{1,5})$', controller)
+            if not match:
+                raise ValueError('Invalid controller address')
+            add('tcp', int(match[1]))
+    for name in ('subscriptions.json', 'warp-client.json'):
+        path = base / name
+        if path.exists() or path.is_symlink():
+            add('tcp', load(path)['port'])
+    if include_haproxy:
+        path = base / 'haproxy/state.json'
+        if path.exists() or path.is_symlink():
+            state = load(path)
+            if state.get('owner') != 'SKYBYTE HAProxy TCP v1' or state.get('schema') != 1:
+                raise ValueError('Invalid HAProxy state')
+            for rule in state['rules']:
+                add('tcp', rule['port'])
+    return reserved
+
 class NoControllerRedirect(urllib.request.HTTPRedirectHandler):
  def redirect_request(self,*args,**kwargs):return None
 
@@ -2151,24 +2234,7 @@ def account_sample(u,generation,up,down):
  u['observed_up']=up;u['observed_down']=down;u['sampled_at']=time.time();u['observed_monotonic']=time.monotonic()
 
 def restore_reserved_ports():
- reserved={('tcp',number) for number in integrated_xhttp_ports(base)}
- def load(path):
-  if path.is_symlink() or path.parent.is_symlink() or path.stat().st_size>4*1024**2:raise ValueError('Unsafe service reservation')
-  return json.loads(path.read_text())
- for path in (pathlib.Path(conf),base/'argo-server.json',base/'warp-gateway.json'):
-  if not path.exists() and not path.is_symlink():continue
-  cfg=load(path)
-  for node in cfg.get('inbounds',[]):reserved.add(('udp' if node['type']=='hysteria2' else 'tcp',node['listen_port']))
-  controller=cfg.get('experimental',{}).get('clash_api',{}).get('external_controller')
-  if controller:reserved.add(('tcp',int(controller.rsplit(':',1)[1])))
- for path in (base/'subscriptions.json',base/'warp-client.json'):
-  if path.exists() or path.is_symlink():reserved.add(('tcp',load(path)['port']))
- path=base/'haproxy/state.json'
- if path.exists() or path.is_symlink():
-  state=load(path)
-  require(state.get('owner')=='SKYBYTE HAProxy TCP v1' and state.get('schema')==1)
-  for rule in state['rules']:reserved.add(('tcp',rule['port']))
- return reserved
+ return managed_reserved_ports(base,conf,include_users=False,include_haproxy=True,include_xhttp=True,include_udp=True)
 
 def user_files_safe(u):
  try:
@@ -2194,6 +2260,9 @@ def watch():
   try:proc.wait(timeout=3)
   except subprocess.TimeoutExpired:proc.kill();proc.wait(timeout=3)
   child['log'].close()
+ def durable_state(data):
+  return {k:([{uk:uv for uk,uv in u.items() if uk not in ('sampled_at','observed_monotonic')} for u in v] if k=='users' else v) for k,v in data.items()}
+ last_flush=-30.0
  try:
   with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
    while not stopping:
@@ -2242,7 +2311,9 @@ def watch():
        block(u,'core_start');u['running']=False;continue
       children[uid]={'proc':proc,'log':log,'start':time.monotonic(),'ready':False,'generation':secrets.token_hex(16)}
       u['running']=False;u['pid']=proc.pid
-     if d!=before:atomic(db,d)
+     now_mono=time.monotonic()
+     if durable_state(d)!=durable_state(before) or (d!=before and now_mono-last_flush>=30):
+      atomic(db,d);last_flush=now_mono
     for _ in range(10):
      if stopping:break
      time.sleep(.1)
@@ -2593,10 +2664,15 @@ users_export(){
  BASE=$path; META=$path/state.json; CONF=$path/server.json; exports
 }
 users_qr(){
- local id=$1 path
+ local id=$1 mode=${2:-} path
  local BASE=$BASE META=$META CONF=$CONF
- path=$(users_engine export "$id") || return 1
- BASE=$path; META=$path/state.json; CONF=$path/server.json; shadowrocket_qr
+ if [[ $mode == --reuse ]]; then
+  path=$BASE/users/$id
+  BASE=$path; META=$path/state.json; CONF=$path/server.json; shadowrocket_qr --reuse
+ else
+  path=$(users_engine export "$id") || return 1
+  BASE=$path; META=$path/state.json; CONF=$path/server.json; shadowrocket_qr
+ fi
 }
 users_manager(){ run_submenu users_menu_step; }
 users_menu_step(){
@@ -2702,7 +2778,7 @@ PY
    9)
     report_output users_engine list
     prompt_read "$(L '用户 ID：' 'Account ID: ')" id || return 0
-    users_export "$id" && users_qr "$id";;
+    users_export "$id" && users_qr "$id" --reuse;;
    10) systemctl --no-pager status skybyte-users.service || :; report_output users_engine list;;
    11) users_engine service on && users_start;;
    13)
@@ -2743,17 +2819,21 @@ download_cloudflared(){
  arch=$(rescue_engine arch "$(uname -m)" cloudflared) || return 1
  if [[ -n ${SKYBYTE_ASSET_DIR:-} ]];then rescue_engine asset "$SKYBYTE_ASSET_DIR" cloudflared '' "$(uname -m)" "$target";return $?;fi
  tmp=$(mktemp -d) || return 1
+ local release_info
  curl -q -fsSL --connect-timeout 10 --proto '=https' --proto-redir '=https' --retry 2 --max-time 30 https://api.github.com/repos/cloudflare/cloudflared/releases/latest -o "$tmp/release.json" || { rm -rf "$tmp"; return 1; }
- tag=$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert not r["prerelease"] and not r["draft"]; print(r["tag_name"])' "$tmp/release.json") || { rm -rf "$tmp"; return 1; }
- [[ $tag =~ ^[0-9]{4}\.[0-9]+\.[0-9]+$ ]] || { rm -rf "$tmp"; return 1; }
  asset="cloudflared-linux-$arch"
- digest=$(python3 - "$tmp/release.json" "$asset" <<'PY'
+ release_info=$(python3 - "$tmp/release.json" "$asset" <<'PY'
 import json,sys
-asset=next(a for a in json.load(open(sys.argv[1]))['assets'] if a['name']==sys.argv[2])
+with open(sys.argv[1]) as f: r=json.load(f)
+assert not r['prerelease'] and not r['draft']
+asset=next(a for a in r['assets'] if a['name']==sys.argv[2])
 digest=asset.get('digest') or ''; assert digest.startswith('sha256:')
+print(r['tag_name'])
 print(digest.split(':',1)[1])
 PY
  ) || { rm -rf "$tmp"; return 1; }
+ { IFS= read -r tag; IFS= read -r digest; } <<< "$release_info"
+ [[ $tag =~ ^[0-9]{4}\.[0-9]+\.[0-9]+$ ]] || { rm -rf "$tmp"; return 1; }
  if [[ ! $digest =~ ^[a-fA-F0-9]{64}$ ]] ||
     ! curl -q -fsSL --connect-timeout 10 --proto '=https' --proto-redir '=https' --retry 2 --max-time 180 "https://github.com/cloudflare/cloudflared/releases/download/$tag/$asset" -o "$tmp/binary" ||
     ! printf '%s  %s\n' "$digest" "$tmp/binary" | sha256sum -c - >/dev/null; then rm -rf "$tmp"; return 1; fi
@@ -2795,6 +2875,12 @@ Wants=network-online.target
 ExecStart=$BIN run -c $BASE/argo-server.json
 Restart=on-failure
 RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 [Install]
 WantedBy=multi-user.target
 EOF
@@ -2809,6 +2895,9 @@ Restart=on-failure
 RestartSec=5
 KillMode=control-group
 TimeoutStopSec=15
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
 [Install]
 WantedBy=multi-user.target
 EOF
@@ -2859,7 +2948,8 @@ argo_install(){
  if ! argo_write_config "$stage" "$mode" "$domain" "$port" "$name" || ! "$BIN" check -c "$stage/argo-server.json" || ! download_cloudflared "$stage/cloudflared"; then rm -rf "$stage"; return 1; fi
  rescue_engine options "$stage/argo-state.json" "$(rescue_engine family)" auto || { rm -rf "$stage";return 1; }
  if [[ $mode == named ]]; then printf '%s' "$token" >"$stage/argo.token"; token=''; fi
- chmod 600 "$stage"/argo-*; chmod 755 "$stage/cloudflared"
+ for file in argo-state.json argo-server.json argo-empty.yml argo.token; do [[ ! -f $stage/$file ]] || chmod 600 "$stage/$file"; done
+ chmod 755 "$stage/cloudflared"
  for file in argo-state.json argo-server.json argo-empty.yml cloudflared argo.token; do
   if [[ -f $stage/$file ]]; then mv "$stage/$file" "$BASE/$file" || { rm -rf "$stage"; return 1; }; fi
  done
@@ -2873,7 +2963,7 @@ argo_install(){
 }
 argo_run(){
  # Worker mode never takes the interactive manager lock. Only state/exports use their own locks.
- python3 - "$BASE" "$MANAGER_BIN" <<'PY'
+ exec python3 - "$BASE" "$MANAGER_BIN" <<'PY'
 import fcntl,json,os,pathlib,re,signal,subprocess,sys,tempfile
 base=pathlib.Path(sys.argv[1]);runner=sys.argv[2];state_path=base/'argo-state.json'
 def update(**fields):
@@ -2900,8 +2990,8 @@ else:
 sync()
 # Do not inherit incidental shell tokens/configuration from the interactive environment.
 env={k:v for k,v in os.environ.items() if not k.startswith(('TUNNEL_','CF_'))}
-proc=subprocess.Popen(command,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,env=env)
-stopping=False;hostname=state.get('domain','') if mode=='named' else '';registered=False
+proc=subprocess.Popen(command,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors='replace',env=env)
+stopping=False;hostname=state.get('domain','') if mode=='named' else '';registered=False;synced_host=None
 pattern=re.compile(r'https://([a-z0-9]+(?:-[a-z0-9]+)*\.trycloudflare\.com)(?![a-z0-9.-])')
 def stop(*_):
  global stopping
@@ -2919,7 +3009,9 @@ try:
   elif 'certificate' in lower and ('error' in lower or 'failed' in lower): update(last_error='tls')
   if 'Registered tunnel connection' in line:registered=True
   if registered and hostname:
-   update(domain=hostname,connected=True,last_error='');sync();registered=False
+   registered=False
+   if synced_host!=hostname:
+    update(domain=hostname,connected=True,last_error='');sync();synced_host=hostname
  # Suppress raw cloudflared output: it can include operational/account information.
 finally:
  if proc.poll() is None:stop()
@@ -3060,7 +3152,6 @@ uninstall_manager(){
  xhttp_command guard || return 1
  certificate_guard && warp_guard && hop_guard && acme_guard && online_guard && haproxy_guard || return 1
  users_guard || return 1
- need_root
  check_owned || return 1
  argo_guard || return 1
  local unit snap file description managed_certs
@@ -3551,6 +3642,51 @@ UNIT
   0) return 0;; *) return 1;;
  esac
 }
+
+debian_security_update() (
+ need_root
+ local distro codename suite work preview
+ distro=$(awk -F= '$1=="ID" {gsub(/"/,"",$2);print $2}' "$OS_RELEASE") || return 1
+ codename=$(awk -F= '$1=="VERSION_CODENAME" {gsub(/"/,"",$2);print $2}' "$OS_RELEASE") || return 1
+ if [[ $distro != debian || ( $codename != bookworm && $codename != trixie ) ]];then
+  say '此菜单支持 Debian 12（bookworm）和 Debian 13（trixie）。' 'This menu supports Debian 12 (bookworm) and Debian 13 (trixie).'
+  return 0
+ fi
+ require_cmd apt-get || return 1
+ local keyring=/usr/share/keyrings/debian-archive-keyring.gpg
+ if [[ ! -r $keyring ]];then
+  err "$(L '缺少 Debian 官方归档签名密钥，请先修复 debian-archive-keyring。' 'Debian archive keyring missing. Repair debian-archive-keyring first.')"
+  return 1
+ fi
+ suite=$codename-security
+ work=$(mktemp -d /tmp/skybyte-debian-security.XXXXXX) || return 1
+ trap 'rm -rf -- "$work"' EXIT
+ # APT's _apt sandbox must be able to traverse this directory to fetch indexes.
+ chmod 0755 "$work" && mkdir -m 0755 "$work/lists" || return 1
+ printf 'deb [signed-by=%s] https://deb.debian.org/debian-security %s main contrib non-free non-free-firmware\n' "$keyring" "$suite" > "$work/security.list" || return 1
+ local -a apt_options=(
+  -o "Dir::Etc::sourcelist=$work/security.list" -o Dir::Etc::sourceparts=-
+  -o "Dir::State::lists=$work/lists" -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=
+  -o APT::Default-Release= -o Acquire::Check-Valid-Until=true
+  -o APT::Get::AutomaticRemove=false -o APT::Ignore-Hold=false
+ )
+ local -a upgrade_options=(--with-new-pkgs --no-remove --no-install-recommends)
+ say "正在检查 Debian 安全仓库（${suite}）……" "Checking the Debian security archive (${suite})..."
+ apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any -o Acquire::Retries=2 update || return 1
+ preview=$(LC_ALL=C apt-get "${apt_options[@]}" "${upgrade_options[@]}" -s upgrade) || return 1
+ printf '%s\n' "$preview"
+ if ! grep -q '^Inst ' <<< "$preview";then
+  say '当前没有可直接安装的安全更新。上面列出的暂缓软件包请另行检查。' 'No security updates can be installed now. Review any packages listed as kept back.'
+  return 0
+ fi
+ warn "$(L '软件包更新可能重启相关服务。' 'Package updates may restart affected services.')"
+ confirm "$(L '安装上面列出的 Debian 安全更新？' 'Install the Debian security updates listed above?')" || return 0
+ DEBIAN_FRONTEND=noninteractive apt-get "${apt_options[@]}" "${upgrade_options[@]}" -o DPkg::Lock::Timeout=30 -y upgrade || return 1
+ ok "$(L 'Debian 安全更新已执行。' 'Debian security update completed.')"
+ if [[ -f /run/reboot-required ]];then
+  warn "$(L '系统提示需要重启，请选择合适时间手动重启。' 'The system requests a reboot. Schedule a manual reboot when convenient.')"
+ fi
+)
 
 media_engine(){
  python3 - "$@" <<'PY_MEDIA'
@@ -6343,6 +6479,66 @@ def integrated_xhttp_ports(base):
         ports.add(p)
     return ports
 
+
+def managed_reserved_ports(base, conf, *, include_users=True, include_haproxy=True, include_xhttp=True, include_udp=False):
+    """Collect reserved (proto, port) or TCP port integers across managed services."""
+    from pathlib import Path
+    import json, re
+    base = Path(base)
+    if base.is_symlink():
+        raise ValueError('Unsafe managed base')
+    def load(path):
+        if path.is_symlink() or path.parent.is_symlink() or not path.is_file() or path.stat().st_size > 4 * 1024 * 1024:
+            raise ValueError('Unsafe managed node config')
+        return json.loads(path.read_text())
+    def valid_port(value):
+        if type(value) is not int or not 1 <= value <= 65535:
+            raise ValueError('Invalid managed port')
+        return value
+    reserved = set()
+    def add(proto, number):
+        number = valid_port(number)
+        if include_udp:
+            reserved.add((proto, number))
+        elif proto == 'tcp':
+            reserved.add(number)
+    if include_xhttp:
+        for number in integrated_xhttp_ports(base):
+            add('tcp', number)
+    configs = [Path(conf), base / 'argo-server.json', base / 'warp-gateway.json']
+    if include_users:
+        users = base / 'users'
+        if users.is_symlink():
+            raise ValueError('Unsafe managed users directory')
+        if users.exists():
+            configs += list(users.glob('*/server.json'))
+    for path in configs:
+        if not path.exists() and not path.is_symlink():
+            continue
+        cfg = load(path)
+        for node in cfg.get('inbounds', []):
+            if node.get('listen_port') is not None:
+                add('udp' if node.get('type') == 'hysteria2' else 'tcp', node['listen_port'])
+        controller = cfg.get('experimental', {}).get('clash_api', {}).get('external_controller', '')
+        if controller:
+            match = re.search(r':([0-9]{1,5})$', controller)
+            if not match:
+                raise ValueError('Invalid controller address')
+            add('tcp', int(match[1]))
+    for name in ('subscriptions.json', 'warp-client.json'):
+        path = base / name
+        if path.exists() or path.is_symlink():
+            add('tcp', load(path)['port'])
+    if include_haproxy:
+        path = base / 'haproxy/state.json'
+        if path.exists() or path.is_symlink():
+            state = load(path)
+            if state.get('owner') != 'SKYBYTE HAProxy TCP v1' or state.get('schema') != 1:
+                raise ValueError('Invalid HAProxy state')
+            for rule in state['rules']:
+                add('tcp', rule['port'])
+    return reserved
+
 OWNER = 'SKYBYTE HAProxy TCP v1'
 UNIT = 'skybyte-haproxy.service'
 
@@ -6501,19 +6697,7 @@ class Relay:
             if os.path.exists(tmp): os.unlink(tmp)
 
     def reserved(self):
-        paths = [self.conf, self.base / 'argo-server.json', self.base / 'warp-gateway.json']
-        users = self.base / 'users'
-        if users.exists() and not users.is_symlink():
-            paths += list(users.glob('*/server.json'))
-        ports = integrated_xhttp_ports(self.base)
-        for path in paths:
-            if path.exists():
-                if path.is_symlink() or path.parent.is_symlink() or path.stat().st_size > 4 * 1024**2:
-                    raise ValueError('Unsafe managed node config')
-                ports.update(tcp_ports(json.loads(path.read_text())))
-        for path in (self.base / 'subscriptions.json', self.base / 'warp-client.json'):
-            if path.exists(): ports.add(port(json.loads(self.read(path))['port']))
-        return ports
+        return managed_reserved_ports(self.base, self.conf, include_users=True, include_haproxy=False, include_xhttp=True, include_udp=False)
 
     def preflight(self, state, old=None, active=False, probe=True):
         reserved = self.reserved()
@@ -7500,6 +7684,66 @@ def integrated_xhttp_ports(base):
         ports.add(p)
     return ports
 
+
+def managed_reserved_ports(base, conf, *, include_users=True, include_haproxy=True, include_xhttp=True, include_udp=False):
+    """Collect reserved (proto, port) or TCP port integers across managed services."""
+    from pathlib import Path
+    import json, re
+    base = Path(base)
+    if base.is_symlink():
+        raise ValueError('Unsafe managed base')
+    def load(path):
+        if path.is_symlink() or path.parent.is_symlink() or not path.is_file() or path.stat().st_size > 4 * 1024 * 1024:
+            raise ValueError('Unsafe managed node config')
+        return json.loads(path.read_text())
+    def valid_port(value):
+        if type(value) is not int or not 1 <= value <= 65535:
+            raise ValueError('Invalid managed port')
+        return value
+    reserved = set()
+    def add(proto, number):
+        number = valid_port(number)
+        if include_udp:
+            reserved.add((proto, number))
+        elif proto == 'tcp':
+            reserved.add(number)
+    if include_xhttp:
+        for number in integrated_xhttp_ports(base):
+            add('tcp', number)
+    configs = [Path(conf), base / 'argo-server.json', base / 'warp-gateway.json']
+    if include_users:
+        users = base / 'users'
+        if users.is_symlink():
+            raise ValueError('Unsafe managed users directory')
+        if users.exists():
+            configs += list(users.glob('*/server.json'))
+    for path in configs:
+        if not path.exists() and not path.is_symlink():
+            continue
+        cfg = load(path)
+        for node in cfg.get('inbounds', []):
+            if node.get('listen_port') is not None:
+                add('udp' if node.get('type') == 'hysteria2' else 'tcp', node['listen_port'])
+        controller = cfg.get('experimental', {}).get('clash_api', {}).get('external_controller', '')
+        if controller:
+            match = re.search(r':([0-9]{1,5})$', controller)
+            if not match:
+                raise ValueError('Invalid controller address')
+            add('tcp', int(match[1]))
+    for name in ('subscriptions.json', 'warp-client.json'):
+        path = base / name
+        if path.exists() or path.is_symlink():
+            add('tcp', load(path)['port'])
+    if include_haproxy:
+        path = base / 'haproxy/state.json'
+        if path.exists() or path.is_symlink():
+            state = load(path)
+            if state.get('owner') != 'SKYBYTE HAProxy TCP v1' or state.get('schema') != 1:
+                raise ValueError('Invalid HAProxy state')
+            for rule in state['rules']:
+                add('tcp', rule['port'])
+    return reserved
+
 def check_admin_port(value,protocol,adding=False):
  for _,cfg,_,_ in paths[1:]:
   if any(i['listen_port']==value and (adding or i['type']==protocol) for i in cfg['inbounds']):raise ValueError('Port overlaps an account')
@@ -7968,6 +8212,66 @@ def integrated_xhttp_ports(base):
         if kind not in ('xhttp-reality','xhttp-tls') or type(p)!=int or not 1<=p<=65535:raise ValueError('Invalid XHTTP port')
         ports.add(p)
     return ports
+
+
+def managed_reserved_ports(base, conf, *, include_users=True, include_haproxy=True, include_xhttp=True, include_udp=False):
+    """Collect reserved (proto, port) or TCP port integers across managed services."""
+    from pathlib import Path
+    import json, re
+    base = Path(base)
+    if base.is_symlink():
+        raise ValueError('Unsafe managed base')
+    def load(path):
+        if path.is_symlink() or path.parent.is_symlink() or not path.is_file() or path.stat().st_size > 4 * 1024 * 1024:
+            raise ValueError('Unsafe managed node config')
+        return json.loads(path.read_text())
+    def valid_port(value):
+        if type(value) is not int or not 1 <= value <= 65535:
+            raise ValueError('Invalid managed port')
+        return value
+    reserved = set()
+    def add(proto, number):
+        number = valid_port(number)
+        if include_udp:
+            reserved.add((proto, number))
+        elif proto == 'tcp':
+            reserved.add(number)
+    if include_xhttp:
+        for number in integrated_xhttp_ports(base):
+            add('tcp', number)
+    configs = [Path(conf), base / 'argo-server.json', base / 'warp-gateway.json']
+    if include_users:
+        users = base / 'users'
+        if users.is_symlink():
+            raise ValueError('Unsafe managed users directory')
+        if users.exists():
+            configs += list(users.glob('*/server.json'))
+    for path in configs:
+        if not path.exists() and not path.is_symlink():
+            continue
+        cfg = load(path)
+        for node in cfg.get('inbounds', []):
+            if node.get('listen_port') is not None:
+                add('udp' if node.get('type') == 'hysteria2' else 'tcp', node['listen_port'])
+        controller = cfg.get('experimental', {}).get('clash_api', {}).get('external_controller', '')
+        if controller:
+            match = re.search(r':([0-9]{1,5})$', controller)
+            if not match:
+                raise ValueError('Invalid controller address')
+            add('tcp', int(match[1]))
+    for name in ('subscriptions.json', 'warp-client.json'):
+        path = base / name
+        if path.exists() or path.is_symlink():
+            add('tcp', load(path)['port'])
+    if include_haproxy:
+        path = base / 'haproxy/state.json'
+        if path.exists() or path.is_symlink():
+            state = load(path)
+            if state.get('owner') != 'SKYBYTE HAProxy TCP v1' or state.get('schema') != 1:
+                raise ValueError('Invalid HAProxy state')
+            for rule in state['rules']:
+                add('tcp', rule['port'])
+    return reserved
 
 def managed_public_ports(base, conf):
     """Enumerate configured public node/services, including stopped reservations."""
@@ -8527,8 +8831,9 @@ acme_issue(){
   prompt_read "$(L 'Cloudflare DNS API Token（隐藏）：' 'Cloudflare DNS API Token (hidden): ')" token secret || return 0;echo
   [[ $token =~ ^[a-zA-Z0-9_-]{20,200}$ ]] || { err "$(L 'Token 格式无效，未创建申请目录，可直接重试。' 'Invalid token format; no issuance directory created. Retry directly.')";return 1; }
  fi
- apt_install certbot || return 1
- if [[ $method == cloudflare ]];then apt_install python3-certbot-dns-cloudflare || return 1;fi
+ local -a acme_pkgs=(certbot)
+ if [[ $method == cloudflare ]];then acme_pkgs+=(python3-certbot-dns-cloudflare);fi
+ apt_install "${acme_pkgs[@]}" || return 1
  mkdir -m 700 "$BASE/acme" || return 1
  printf 'SKYBYTE ACME v1\n' > "$BASE/acme/.skybyte-owner"
  acme_options
@@ -8645,7 +8950,7 @@ online_engine(){
  [[ ${1:-} != serve ]] || command=(exec python3)
  "${command[@]}" - "$BASE" "$MANAGER_BIN" "$@" <<'PY_ONLINE'
 """Private token subscriptions served over TLS. Never expose server configs or controller keys."""
-import copy,hmac,http.server,json,os,pathlib,re,secrets,socket,socketserver,ssl,subprocess,sys,tempfile,threading,time,urllib.parse
+import hmac,http.server,json,os,pathlib,re,secrets,socket,socketserver,ssl,subprocess,sys,tempfile,threading,time,urllib.parse
 OWNER='SKYBYTE HTTPS subscriptions v1'
 FORMATS={'shadowrocket':'shadowrocket-native-subscription.txt','v2rayn':'v2rayn-subscription.txt','clash':'clash-verge.yaml','singbox':'sing-box-client.json'}
 
@@ -8692,9 +8997,29 @@ def links(d,uid):
 
 def handler(base,manager,exporter=None):
  base=pathlib.Path(base)
+ locks_guard=threading.Lock();uid_locks={}
+ def uid_lock(uid):
+  with locks_guard:
+   lock=uid_locks.get(uid)
+   if lock is None:lock=threading.Lock();uid_locks[uid]=lock
+   return lock
+ def export_fresh(uid):
+  user_dir=base/'users'/uid
+  sources=[base/'state.json',base/'users.json',user_dir/'server.json',pathlib.Path('/etc/sing-box/config.json'),base/'argo-state.json']
+  latest_src=0
+  for src in sources:
+   if src.is_symlink():return False
+   if src.is_file():latest_src=max(latest_src,src.stat().st_mtime_ns)
+  if latest_src==0:return False
+  for name in FORMATS.values():
+   target=user_dir/name
+   if target.is_symlink() or not target.is_file() or target.stat().st_mtime_ns<latest_src:return False
+  return True
  def export(uid):
-  r=subprocess.run(['/bin/bash',str(manager),'--subscription-export',uid],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=20)
-  if r.returncode:raise ValueError('Export generation failed')
+  with uid_lock(uid):
+   if export_fresh(uid):return
+   r=subprocess.run(['/bin/bash',str(manager),'--subscription-export',uid],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=20)
+   if r.returncode:raise ValueError('Export generation failed')
  export=exporter or export
  class Handler(http.server.BaseHTTPRequestHandler):
   protocol_version='HTTP/1.1';server_version='SKYBYTE';sys_version=''
@@ -8878,8 +9203,8 @@ online_user(){
 0. Back'
  prompt_read '> ' choice || return 0
  case $choice in
-  1) confirm "$(L '签发新 Token？旧订阅地址将立即失效。' 'Issue new token? Previous subscription URL becomes invalid.')" || return 0; { printf '%s' "$RED";online_engine issue "$id";local rc=$?;printf '%s' "$RESET";return "$rc"; };;
-  2) printf '%s' "$RED";online_engine links "$id";local rc=$?;printf '%s' "$RESET";return "$rc";;
+  1) confirm "$(L '签发新 Token？旧订阅地址将立即失效。' 'Issue new token? Previous subscription URL becomes invalid.')" || return 0; { local rc=0; printf '%s' "$RED"; online_engine issue "$id" || rc=$?; printf '%s' "$RESET"; return "$rc"; };;
+  2) { local rc=0; printf '%s' "$RED"; online_engine links "$id" || rc=$?; printf '%s' "$RESET"; return "$rc"; };;
   3) confirm "$(L '撤销个人在线订阅地址？节点凭据不变。' 'Revoke personal online subscription URL? Node credentials stay unchanged.')" || return 0; online_engine revoke "$id";;
   0) return 0;;*) return 1;;
  esac
@@ -9766,28 +10091,90 @@ def restore_stage(root, binary, archive_path, ca_file=None):
         raise
 
 
+"""Shared managed listener registry; included at build time, no VPS imports."""
+def integrated_xhttp_ports(base):
+    from pathlib import Path
+    import json
+    root=Path(base)/'xhttp';state=root/'state.json';marker=root/'.owner'
+    if not root.exists() and not root.is_symlink():return set()
+    if any(p.is_symlink() for p in (root,state,marker)):raise ValueError('Unsafe XHTTP state')
+    if not marker.is_file() or marker.read_text()!='SKYBYTE-SB-XHTTP/1\n':raise ValueError('Unknown XHTTP owner')
+    if not state.exists():return set()
+    if state.stat().st_size>4*1024*1024:raise ValueError('XHTTP state too large')
+    data=json.loads(state.read_text())
+    if data.get('schema')!=1 or not isinstance(data.get('nodes'),dict):raise ValueError('Invalid XHTTP state')
+    ports=set()
+    for kind,node in data['nodes'].items():
+        p=node['port']
+        if kind not in ('xhttp-reality','xhttp-tls') or type(p)!=int or not 1<=p<=65535:raise ValueError('Invalid XHTTP port')
+        ports.add(p)
+    return ports
+
+
+def managed_reserved_ports(base, conf, *, include_users=True, include_haproxy=True, include_xhttp=True, include_udp=False):
+    """Collect reserved (proto, port) or TCP port integers across managed services."""
+    from pathlib import Path
+    import json, re
+    base = Path(base)
+    if base.is_symlink():
+        raise ValueError('Unsafe managed base')
+    def load(path):
+        if path.is_symlink() or path.parent.is_symlink() or not path.is_file() or path.stat().st_size > 4 * 1024 * 1024:
+            raise ValueError('Unsafe managed node config')
+        return json.loads(path.read_text())
+    def valid_port(value):
+        if type(value) is not int or not 1 <= value <= 65535:
+            raise ValueError('Invalid managed port')
+        return value
+    reserved = set()
+    def add(proto, number):
+        number = valid_port(number)
+        if include_udp:
+            reserved.add((proto, number))
+        elif proto == 'tcp':
+            reserved.add(number)
+    if include_xhttp:
+        for number in integrated_xhttp_ports(base):
+            add('tcp', number)
+    configs = [Path(conf), base / 'argo-server.json', base / 'warp-gateway.json']
+    if include_users:
+        users = base / 'users'
+        if users.is_symlink():
+            raise ValueError('Unsafe managed users directory')
+        if users.exists():
+            configs += list(users.glob('*/server.json'))
+    for path in configs:
+        if not path.exists() and not path.is_symlink():
+            continue
+        cfg = load(path)
+        for node in cfg.get('inbounds', []):
+            if node.get('listen_port') is not None:
+                add('udp' if node.get('type') == 'hysteria2' else 'tcp', node['listen_port'])
+        controller = cfg.get('experimental', {}).get('clash_api', {}).get('external_controller', '')
+        if controller:
+            match = re.search(r':([0-9]{1,5})$', controller)
+            if not match:
+                raise ValueError('Invalid controller address')
+            add('tcp', int(match[1]))
+    for name in ('subscriptions.json', 'warp-client.json'):
+        path = base / name
+        if path.exists() or path.is_symlink():
+            add('tcp', load(path)['port'])
+    if include_haproxy:
+        path = base / 'haproxy/state.json'
+        if path.exists() or path.is_symlink():
+            state = load(path)
+            if state.get('owner') != 'SKYBYTE HAProxy TCP v1' or state.get('schema') != 1:
+                raise ValueError('Invalid HAProxy state')
+            for rule in state['rules']:
+                add('tcp', rule['port'])
+    return reserved
+
+
 def shared_port_check(root, wanted):
     base = checked_path(root.parent)
-    reserved = set()
-    configs = [Path(os.environ.get('SKYBYTE_SB_CONF', str(base/'sing-box/config.json'))),
-               base/'argo-server.json', base/'warp-gateway.json']
-    users = base/'users'
-    checked_path(users)
-    if users.exists():
-        configs += list(users.glob('*/server.json'))
-    for path in configs:
-        checked_path(path)
-        if not path.exists():continue
-        if path.stat().st_size > 4*1024*1024:raise ValueError('Managed config too large')
-        cfg = json.loads(path.read_text())
-        reserved.update(i['listen_port'] for i in cfg.get('inbounds', []) if i.get('type') != 'hysteria2')
-        controller = cfg.get('experimental', {}).get('clash_api', {}).get('external_controller', '')
-        if controller:reserved.add(int(controller.rsplit(':', 1)[1]))
-    for name in ['subscriptions.json', 'warp-client.json', 'haproxy/state.json']:
-        path=checked_path(base/name)
-        if not path.exists():continue
-        cfg=json.loads(path.read_text())
-        reserved.update([r['port'] for r in cfg['rules']] if name.startswith('haproxy/') else [cfg['port']])
+    conf = Path(os.environ.get('SKYBYTE_SB_CONF', str(base / 'sing-box/config.json')))
+    reserved = managed_reserved_ports(base, conf, include_users=True, include_haproxy=True, include_xhttp=False, include_udp=False)
     if set(wanted) & reserved:
         raise ValueError('TCP port reserved by sing-box or another managed service / TCP 端口已被 sing-box 或其它托管服务预留，请选择其他端口')
 
@@ -9832,16 +10219,47 @@ def download_binary(destination, asset, tag=CORE_VERSION):
     url = release_asset["browser_download_url"]
     if url != f"https://github.com/XTLS/Xray-core/releases/download/{tag}/{asset}":
         raise ValueError("Unexpected release URL")
-    with urllib.request.urlopen(url, timeout=120) as response:
-        data = response.read(128 * 1024 * 1024 + 1)
-    if len(data) > 128 * 1024 * 1024 or "sha256:" + hashlib.sha256(data).hexdigest() != expected:
-        raise ValueError("Release digest mismatch / 核心下载校验失败")
-    with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        entries = [i for i in archive.infolist() if i.filename == "xray"]
-        if len(entries) != 1 or entries[0].file_size > 128 * 1024 * 1024:
-            raise ValueError("Invalid binary archive")
-        binary = archive.read(entries[0])
-    write_private(destination, binary, 0o700)
+    destination = checked_path(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.TemporaryFile(dir=destination.parent) as archive_file:
+        digest = hashlib.sha256()
+        total = 0
+        with urllib.request.urlopen(url, timeout=120) as response:
+            while True:
+                chunk = response.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > 128 * 1024 * 1024:
+                    raise ValueError("Release digest mismatch / 核心下载校验失败")
+                digest.update(chunk)
+                archive_file.write(chunk)
+        if "sha256:" + digest.hexdigest() != expected:
+            raise ValueError("Release digest mismatch / 核心下载校验失败")
+        archive_file.seek(0)
+        with zipfile.ZipFile(archive_file) as archive:
+            entries = [i for i in archive.infolist() if i.filename == "xray"]
+            if len(entries) != 1 or entries[0].file_size > 128 * 1024 * 1024:
+                raise ValueError("Invalid binary archive")
+            fd, temp_name = tempfile.mkstemp(prefix=".tmp-", dir=destination.parent)
+            try:
+                with os.fdopen(fd, "wb") as out, archive.open(entries[0], "r") as source:
+                    extracted = 0
+                    while True:
+                        chunk = source.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        extracted += len(chunk)
+                        if extracted > 128 * 1024 * 1024:
+                            raise ValueError("Invalid binary archive")
+                        out.write(chunk)
+                    out.flush()
+                    os.fsync(out.fileno())
+                os.chmod(temp_name, 0o700)
+                os.replace(temp_name, destination)
+            finally:
+                if os.path.exists(temp_name):
+                    os.unlink(temp_name)
 
 
 def error_message(error):
@@ -11376,8 +11794,7 @@ xhttp_install_automatic(){
  show_nodes
 }
  helper(){ xhttp_backend "$@"; }
- # Share the parent's APT lock handling and repository compatibility.
- apt_refresh(){ apt_install --download-only --no-install-recommends ca-certificates; }
+ # Parent lib/packages.sh already provides apt_refresh/apt_install with Bullseye archive support.
  install_environment_check(){
   local args=(--project xray --language "$LANGUAGE" --phase environment --os-release "$OS_RELEASE")
   [[ ${1:-} == xhttp-tls ]] || args+=(--reality)
@@ -11897,7 +12314,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     load_language;LANGUAGE_CHOICE=${LANGUAGE_CHOICE:-zh_CN}
     port_check_tcp "$2" "$3";exit $?;;
   --subscription-serve) need_root;online_guard && online_engine serve;exit $?;;
-  --subscription-export) need_root;[[ $# == 2 ]] || exit 1;require_cmd flock || exit 1;exec 9>"$LOCK";flock -s -w 10 9 || exit 1;online_guard && users_guard && users_export "$2" >/dev/null;exit $?;;
+  --subscription-export) need_root;[[ $# == 2 ]] || exit 1;require_cmd flock || exit 1;[[ ! -L $LOCK && ( ! -e $LOCK || -f $LOCK ) ]] || exit 1;exec 9>"$LOCK";flock -s -w 10 9 || exit 1;online_guard && users_guard && users_export "$2" >/dev/null;exit $?;;
   --users-watch) need_root; load_language; LANGUAGE_CHOICE=${LANGUAGE_CHOICE:-en_US}; users_engine watch; exit $?;;
   --argo-run) need_root; load_language; LANGUAGE_CHOICE=${LANGUAGE_CHOICE:-en_US}; argo_run; exit $?;;
   --argo-export) need_root; load_language; LANGUAGE_CHOICE=${LANGUAGE_CHOICE:-en_US}; exports; exit $?;;

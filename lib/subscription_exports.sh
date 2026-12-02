@@ -6,7 +6,7 @@ PY_NODE_PARAMETERS
 }
 exports() (
  check_owned || return
- if command -v flock >/dev/null; then exec 8>"$BASE/export.lock"; flock 8; fi
+ if command -v flock >/dev/null; then [[ ! -L $BASE/export.lock && ( ! -e $BASE/export.lock || -f $BASE/export.lock ) ]] || return 1; exec 8>"$BASE/export.lock"; flock 8; fi
  python3 - "$META" "$BASE" "$CONF" "${LANGUAGE_CHOICE:-zh_CN}" <<'PY'
 import copy,ipaddress,base64,json,os,sys,urllib.parse,subprocess,plistlib,uuid,re,tempfile
 s=json.load(open(sys.argv[1]));base=sys.argv[2];ip=s['ip']
@@ -76,8 +76,11 @@ def write(name,content):
  path=os.path.join(base,name)
  if os.path.islink(path):raise ValueError('Export symlink')
  fd,tmp=tempfile.mkstemp(dir=base)
- with os.fdopen(fd,'wb' if isinstance(content,bytes) else 'w') as f:f.write(content);f.flush();os.fsync(f.fileno())
- os.replace(tmp,path)
+ try:
+  with os.fdopen(fd,'wb' if isinstance(content,bytes) else 'w') as f:f.write(content);f.flush();os.fsync(f.fileno())
+  os.replace(tmp,path)
+ finally:
+  if os.path.exists(tmp):os.unlink(tmp)
  return path
 node_text='\n'.join(links)+'\n'
 subscription_text=base64.b64encode(node_text.encode()).decode()+'\n'
@@ -172,6 +175,7 @@ trust_files=[]
 # Remove obsolete public trust exports, so a changed certificate cannot leave stale instructions.
 for name in ['hy2-client-ca.pem','hy2-client-ca.cer','hy2-client-ca.mobileconfig']:
  path=os.path.join(base,name)
+ if os.path.islink(path):raise ValueError('Export symlink')
  if os.path.isfile(path): os.remove(path)
 if cert_pem:
  write('hy2-client-ca.pem',cert_pem)

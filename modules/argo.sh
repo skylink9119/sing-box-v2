@@ -23,17 +23,21 @@ download_cloudflared(){
  arch=$(rescue_engine arch "$(uname -m)" cloudflared) || return 1
  if [[ -n ${SKYBYTE_ASSET_DIR:-} ]];then rescue_engine asset "$SKYBYTE_ASSET_DIR" cloudflared '' "$(uname -m)" "$target";return $?;fi
  tmp=$(mktemp -d) || return 1
+ local release_info
  curl -q -fsSL --connect-timeout 10 --proto '=https' --proto-redir '=https' --retry 2 --max-time 30 https://api.github.com/repos/cloudflare/cloudflared/releases/latest -o "$tmp/release.json" || { rm -rf "$tmp"; return 1; }
- tag=$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert not r["prerelease"] and not r["draft"]; print(r["tag_name"])' "$tmp/release.json") || { rm -rf "$tmp"; return 1; }
- [[ $tag =~ ^[0-9]{4}\.[0-9]+\.[0-9]+$ ]] || { rm -rf "$tmp"; return 1; }
  asset="cloudflared-linux-$arch"
- digest=$(python3 - "$tmp/release.json" "$asset" <<'PY'
+ release_info=$(python3 - "$tmp/release.json" "$asset" <<'PY'
 import json,sys
-asset=next(a for a in json.load(open(sys.argv[1]))['assets'] if a['name']==sys.argv[2])
+with open(sys.argv[1]) as f: r=json.load(f)
+assert not r['prerelease'] and not r['draft']
+asset=next(a for a in r['assets'] if a['name']==sys.argv[2])
 digest=asset.get('digest') or ''; assert digest.startswith('sha256:')
+print(r['tag_name'])
 print(digest.split(':',1)[1])
 PY
  ) || { rm -rf "$tmp"; return 1; }
+ { IFS= read -r tag; IFS= read -r digest; } <<< "$release_info"
+ [[ $tag =~ ^[0-9]{4}\.[0-9]+\.[0-9]+$ ]] || { rm -rf "$tmp"; return 1; }
  if [[ ! $digest =~ ^[a-fA-F0-9]{64}$ ]] ||
     ! curl -q -fsSL --connect-timeout 10 --proto '=https' --proto-redir '=https' --retry 2 --max-time 180 "https://github.com/cloudflare/cloudflared/releases/download/$tag/$asset" -o "$tmp/binary" ||
     ! printf '%s  %s\n' "$digest" "$tmp/binary" | sha256sum -c - >/dev/null; then rm -rf "$tmp"; return 1; fi
@@ -75,6 +79,12 @@ Wants=network-online.target
 ExecStart=$BIN run -c $BASE/argo-server.json
 Restart=on-failure
 RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 [Install]
 WantedBy=multi-user.target
 EOF
@@ -89,6 +99,9 @@ Restart=on-failure
 RestartSec=5
 KillMode=control-group
 TimeoutStopSec=15
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
 [Install]
 WantedBy=multi-user.target
 EOF
@@ -139,7 +152,8 @@ argo_install(){
  if ! argo_write_config "$stage" "$mode" "$domain" "$port" "$name" || ! "$BIN" check -c "$stage/argo-server.json" || ! download_cloudflared "$stage/cloudflared"; then rm -rf "$stage"; return 1; fi
  rescue_engine options "$stage/argo-state.json" "$(rescue_engine family)" auto || { rm -rf "$stage";return 1; }
  if [[ $mode == named ]]; then printf '%s' "$token" >"$stage/argo.token"; token=''; fi
- chmod 600 "$stage"/argo-*; chmod 755 "$stage/cloudflared"
+ for file in argo-state.json argo-server.json argo-empty.yml argo.token; do [[ ! -f $stage/$file ]] || chmod 600 "$stage/$file"; done
+ chmod 755 "$stage/cloudflared"
  for file in argo-state.json argo-server.json argo-empty.yml cloudflared argo.token; do
   if [[ -f $stage/$file ]]; then mv "$stage/$file" "$BASE/$file" || { rm -rf "$stage"; return 1; }; fi
  done
@@ -153,7 +167,7 @@ argo_install(){
 }
 argo_run(){
  # Worker mode never takes the interactive manager lock. Only state/exports use their own locks.
- python3 - "$BASE" "$MANAGER_BIN" <<'PY'
+ exec python3 - "$BASE" "$MANAGER_BIN" <<'PY'
 import fcntl,json,os,pathlib,re,signal,subprocess,sys,tempfile
 base=pathlib.Path(sys.argv[1]);runner=sys.argv[2];state_path=base/'argo-state.json'
 def update(**fields):
@@ -180,8 +194,8 @@ else:
 sync()
 # Do not inherit incidental shell tokens/configuration from the interactive environment.
 env={k:v for k,v in os.environ.items() if not k.startswith(('TUNNEL_','CF_'))}
-proc=subprocess.Popen(command,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,env=env)
-stopping=False;hostname=state.get('domain','') if mode=='named' else '';registered=False
+proc=subprocess.Popen(command,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors='replace',env=env)
+stopping=False;hostname=state.get('domain','') if mode=='named' else '';registered=False;synced_host=None
 pattern=re.compile(r'https://([a-z0-9]+(?:-[a-z0-9]+)*\.trycloudflare\.com)(?![a-z0-9.-])')
 def stop(*_):
  global stopping
@@ -199,7 +213,9 @@ try:
   elif 'certificate' in lower and ('error' in lower or 'failed' in lower): update(last_error='tls')
   if 'Registered tunnel connection' in line:registered=True
   if registered and hostname:
-   update(domain=hostname,connected=True,last_error='');sync();registered=False
+   registered=False
+   if synced_host!=hostname:
+    update(domain=hostname,connected=True,last_error='');sync();synced_host=hostname
  # Suppress raw cloudflared output: it can include operational/account information.
 finally:
  if proc.poll() is None:stop()

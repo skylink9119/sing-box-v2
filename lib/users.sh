@@ -88,10 +88,15 @@ users_export(){
  BASE=$path; META=$path/state.json; CONF=$path/server.json; exports
 }
 users_qr(){
- local id=$1 path
+ local id=$1 mode=${2:-} path
  local BASE=$BASE META=$META CONF=$CONF
- path=$(users_engine export "$id") || return 1
- BASE=$path; META=$path/state.json; CONF=$path/server.json; shadowrocket_qr
+ if [[ $mode == --reuse ]]; then
+  path=$BASE/users/$id
+  BASE=$path; META=$path/state.json; CONF=$path/server.json; shadowrocket_qr --reuse
+ else
+  path=$(users_engine export "$id") || return 1
+  BASE=$path; META=$path/state.json; CONF=$path/server.json; shadowrocket_qr
+ fi
 }
 users_manager(){ run_submenu users_menu_step; }
 users_menu_step(){
@@ -197,7 +202,7 @@ PY
    9)
     report_output users_engine list
     prompt_read "$(L '用户 ID：' 'Account ID: ')" id || return 0
-    users_export "$id" && users_qr "$id";;
+    users_export "$id" && users_qr "$id" --reuse;;
    10) systemctl --no-pager status skybyte-users.service || :; report_output users_engine list;;
    11) users_engine service on && users_start;;
    13)

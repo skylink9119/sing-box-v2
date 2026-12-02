@@ -41,8 +41,9 @@ acme_issue(){
   prompt_read "$(L 'Cloudflare DNS API Token（隐藏）：' 'Cloudflare DNS API Token (hidden): ')" token secret || return 0;echo
   [[ $token =~ ^[a-zA-Z0-9_-]{20,200}$ ]] || { err "$(L 'Token 格式无效，未创建申请目录，可直接重试。' 'Invalid token format; no issuance directory created. Retry directly.')";return 1; }
  fi
- apt_install certbot || return 1
- if [[ $method == cloudflare ]];then apt_install python3-certbot-dns-cloudflare || return 1;fi
+ local -a acme_pkgs=(certbot)
+ if [[ $method == cloudflare ]];then acme_pkgs+=(python3-certbot-dns-cloudflare);fi
+ apt_install "${acme_pkgs[@]}" || return 1
  mkdir -m 700 "$BASE/acme" || return 1
  printf 'SKYBYTE ACME v1\n' > "$BASE/acme/.skybyte-owner"
  acme_options

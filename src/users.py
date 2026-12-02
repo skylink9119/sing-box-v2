@@ -117,7 +117,7 @@ def cleanup():
  if root.exists() and not list(root.iterdir()):root.rmdir()
  db.unlink()
 
-from src.managed_ports import integrated_xhttp_ports
+from src.managed_ports import integrated_xhttp_ports, managed_reserved_ports
 
 class NoControllerRedirect(urllib.request.HTTPRedirectHandler):
  def redirect_request(self,*args,**kwargs):return None
@@ -144,24 +144,7 @@ def account_sample(u,generation,up,down):
  u['observed_up']=up;u['observed_down']=down;u['sampled_at']=time.time();u['observed_monotonic']=time.monotonic()
 
 def restore_reserved_ports():
- reserved={('tcp',number) for number in integrated_xhttp_ports(base)}
- def load(path):
-  if path.is_symlink() or path.parent.is_symlink() or path.stat().st_size>4*1024**2:raise ValueError('Unsafe service reservation')
-  return json.loads(path.read_text())
- for path in (pathlib.Path(conf),base/'argo-server.json',base/'warp-gateway.json'):
-  if not path.exists() and not path.is_symlink():continue
-  cfg=load(path)
-  for node in cfg.get('inbounds',[]):reserved.add(('udp' if node['type']=='hysteria2' else 'tcp',node['listen_port']))
-  controller=cfg.get('experimental',{}).get('clash_api',{}).get('external_controller')
-  if controller:reserved.add(('tcp',int(controller.rsplit(':',1)[1])))
- for path in (base/'subscriptions.json',base/'warp-client.json'):
-  if path.exists() or path.is_symlink():reserved.add(('tcp',load(path)['port']))
- path=base/'haproxy/state.json'
- if path.exists() or path.is_symlink():
-  state=load(path)
-  require(state.get('owner')=='SKYBYTE HAProxy TCP v1' and state.get('schema')==1)
-  for rule in state['rules']:reserved.add(('tcp',rule['port']))
- return reserved
+ return managed_reserved_ports(base,conf,include_users=False,include_haproxy=True,include_xhttp=True,include_udp=True)
 
 def user_files_safe(u):
  try:
@@ -187,6 +170,9 @@ def watch():
   try:proc.wait(timeout=3)
   except subprocess.TimeoutExpired:proc.kill();proc.wait(timeout=3)
   child['log'].close()
+ def durable_state(data):
+  return {k:([{uk:uv for uk,uv in u.items() if uk not in ('sampled_at','observed_monotonic')} for u in v] if k=='users' else v) for k,v in data.items()}
+ last_flush=-30.0
  try:
   with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
    while not stopping:
@@ -235,7 +221,9 @@ def watch():
        block(u,'core_start');u['running']=False;continue
       children[uid]={'proc':proc,'log':log,'start':time.monotonic(),'ready':False,'generation':secrets.token_hex(16)}
       u['running']=False;u['pid']=proc.pid
-     if d!=before:atomic(db,d)
+     now_mono=time.monotonic()
+     if durable_state(d)!=durable_state(before) or (d!=before and now_mono-last_flush>=30):
+      atomic(db,d);last_flush=now_mono
     for _ in range(10):
      if stopping:break
      time.sleep(.1)
