@@ -12,6 +12,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 BASH = os.environ.get('BASH_BIN', 'bash')
+VERSION = re.search(r'^MANAGER_VERSION=(.+)$',(ROOT/'src/manager.sh').read_text(),re.M)[1]
 
 
 class CurlBootstrapTest(unittest.TestCase):
@@ -87,10 +88,12 @@ bash(){
             source = 'source '+shlex.quote(str(ROOT/'install.sh'))+'\n'
             action = 'installer_dependencies'
         else:
-            action = (ROOT/'src/quickstart.sh' if quickstart else ROOT/'bootstrap.sh').read_text()
-            if not quickstart:
-                fixture = b'#!/usr/bin/env bash\n# downloaded fixture\n'
-                action = re.sub(r"'[a-f0-9]{64}'", "'"+hashlib.sha256(fixture).hexdigest()+"'", action)
+            if quickstart:
+                action = (ROOT/'README.md').read_text().split('<!-- SKYBYTE_INSTALL_COMMAND_START -->')[1].split('```bash')[1].split('```')[0]
+            else:
+                action = (ROOT/'bootstrap.sh').read_text()
+            fixture = b'#!/usr/bin/env bash\n# downloaded fixture\n'
+            action = re.sub(r"'[a-f0-9]{64}'", "'"+hashlib.sha256(fixture).hexdigest()+"'", action)
 
         result = subprocess.run([BASH, '-c', source+definitions+'\n'+action],
             input='menu input preserved\n', capture_output=True, text=True, timeout=10, cwd=self.root,
@@ -128,7 +131,7 @@ bash(){
         self.assertEqual(events[-2:], ['launch', 'stdin:menu input preserved'])
         download = events[0]
         self.assertIn("--proto =https --proto-redir =https", download)
-        self.assertIn('https://github.com/skylink9119/sing-box-v2/releases/download/v2.11.0/install.sh', download)
+        self.assertIn('https://github.com/skylink9119/sing-box-v2/releases/download/v'+VERSION+'/install.sh', download)
         self.assertNotIn(' -k ', download)
 
     def test_missing_curl_is_installed_before_download_on_supported_systems(self):
@@ -197,6 +200,12 @@ bash(){
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(events, ['packages:--no-install-recommends curl ca-certificates python3 util-linux'])
 
+    def test_tampered_first_download_is_not_executed(self):
+        result, events = self.run_case(present=True, failure='tampered', quickstart=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Bootstrap SHA256 mismatch', result.stderr)
+        self.assertNotIn('launch', events)
+
     def test_empty_bootstrap_is_not_executed(self):
         result, events = self.run_case(present=True, failure='empty', quickstart=True)
         self.assertNotEqual(result.returncode, 0)
@@ -208,7 +217,7 @@ bash(){
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(events[-2:], ['launch', 'stdin:menu input preserved'])
         self.assertEqual(len(events), 3)
-        self.assertIn('https://sky9119.cc/sb.sh', events[0])
+        self.assertIn('https://github.com/skylink9119/sing-box-v2/releases/download/v'+VERSION+'/bootstrap.sh', events[0])
 
     def test_compact_command_installs_curl_before_fetching_bootstrap(self):
         result, events = self.run_case(quickstart=True)

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# APT traps and helpers share dynamic locals inside a single transaction subshell.
+# shellcheck disable=SC2030,SC2031
 set -Eeuo pipefail
 umask 077
 if [[ -t 2 && -z ${NO_COLOR:-} ]]; then RED=$'\033[1;31m'; RESET=$'\033[0m'; else RED=''; RESET=''; fi

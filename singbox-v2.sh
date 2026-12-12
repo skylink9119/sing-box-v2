@@ -8,7 +8,7 @@
 set -Eeuo pipefail
 umask 077
 SCRIPT_PATH="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/$(basename -- "${BASH_SOURCE[0]}")"
-MANAGER_VERSION=2.11.0
+MANAGER_VERSION=3.0.0
 CORE_RECOMMENDED=1.14.4
 BASE=/etc/singbox-v2
 CONF=/etc/sing-box/config.json
@@ -121,8 +121,46 @@ apt_archive_filter(){
  END {if(!changed)exit 10}
  ' "$file"
 }
-apt_prepare_archive() (
- local id version file format temp result backup_dir='' relative
+apt_prepare_archive(){ apt_transaction prepare; }
+apt_refresh(){ apt_transaction refresh; }
+apt_install(){ apt_transaction install "$@"; }
+
+# A source conversion commits only after the requested operation succeeds.
+apt_transaction() (
+ local action=$1 backup_dir='' temp='' committed=false
+ local -a originals=() saved=()
+ shift
+ trap apt_finish EXIT
+ trap 'exit 130' INT
+ trap 'exit 143' TERM
+ trap 'exit 129' HUP
+ if [[ $action != install || ${SKYBYTE_APT_REFRESHED:-0} != 1 ]];then
+  apt_edit_sources || return 1
+  if [[ $action != prepare ]];then apt_update_index || return 1;fi
+ fi
+ if [[ $action == install ]];then apt_install_packages "$@" || return $?;fi
+ committed=true
+)
+apt_finish(){
+ local rc=$? i file tmp failed=false
+ [[ -z $temp ]] || rm -f -- "$temp"
+ if [[ $committed != true && -n $backup_dir ]];then
+  for ((i=${#originals[@]}-1;i>=0;i--));do
+   file=${originals[i]}
+   if [[ ! -L $file && ! -L ${file%/*} ]] && tmp=$(mktemp "$file.rollback.XXXXXX");then
+    if cp -p -- "${saved[i]}" "$tmp" && mv -f -- "$tmp" "$file";then continue;fi
+    rm -f -- "$tmp"
+   fi
+   failed=true
+   err "$(L '源文件恢复失败：' 'Could not restore source: ')$file"
+  done
+  if [[ $failed == true ]];then err "$(L '请从备份手动恢复：' 'Manual recovery required: ')$backup_dir"
+  else warn "$(L '本次 APT 源修改已撤销，备份：' 'APT source changes reverted. Backup: ')$backup_dir";fi
+ fi
+ return "$rc"
+}
+apt_edit_sources(){
+ local id version file format result relative
  id=$(awk -F= '$1=="ID" {gsub(/"/,"",$2);print $2}' "$OS_RELEASE") || return 1
  version=$(awk -F= '$1=="VERSION_ID" {gsub(/"/,"",$2);print $2}' "$OS_RELEASE") || return 1
  [[ $id == debian && $version == 11 ]] || return 0
@@ -143,35 +181,36 @@ apt_prepare_archive() (
   if [[ $result == 10 ]];then rm -f -- "$temp";continue;fi
   if [[ $result != 0 ]];then rm -f -- "$temp";return "$result";fi
   if [[ -z $backup_dir ]];then
+   warn "$(L '将备份并转换 Debian 11 官方软件源，失败时恢复原文件。' 'Backing up and converting Debian 11 sources. Changes will be reverted on failure.')"
    backup_dir=$(mktemp -d "$APT_ROOT/skybyte-source-backup.XXXXXX") || { rm -f -- "$temp";return 1; }
    chmod 700 "$backup_dir" || return 1
   fi
   if [[ $file == "$APT_ROOT/sources.list" ]];then relative=sources.list;else relative="parts/${file##*/}";fi
   if ! mkdir -p "$backup_dir/$(dirname "$relative")" || ! cp -p -- "$file" "$backup_dir/$relative";then rm -f -- "$temp";return 1;fi
+  originals+=("$file")
+  saved+=("$backup_dir/$relative")
   if ! mv -f -- "$temp" "$file";then rm -f -- "$temp";return 1;fi
  done
  if [[ -n $backup_dir ]];then
   warn "$(L 'Debian 11 官方源已迁至归档；原文件已备份：' 'Official Debian 11 sources moved to archive; originals backed up: ')$backup_dir"
   warn "$(L '归档不提供新的官方安全更新；请规划升级系统。' 'The archive supplies no new official security updates; plan an OS upgrade.')"
  fi
-)
-apt_refresh(){
- apt_prepare_archive || return 1
+}
+apt_update_index(){
  if ! apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=2 --allow-releaseinfo-change-suite update;then
   err "$(L '软件源索引更新失败，已停止安装；请检查上面的 DNS、签名或源地址错误。' 'Repository index refresh failed; installation stopped. Check DNS, signatures and source URLs above.')"
   return 1
  fi
 }
-apt_install() (
+apt_install_packages() (
  local log status
- if [[ ${SKYBYTE_APT_REFRESHED:-0} != 1 ]];then apt_refresh || return 1;fi
  log=$(mktemp "${TMPDIR:-/tmp}/skybyte-apt.XXXXXX") || return 1
  trap 'rm -f -- "$log"' EXIT
  if DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" > "$log" 2>&1;then cat "$log";return 0;else status=$?;fi
  cat "$log"
  if grep -Eq '404[[:space:]]|Failed to fetch' "$log";then
   warn "$(L '安装包下载失败，刷新索引并重试一次。' 'Package download failed; refreshing indexes and retrying once.')"
-  apt_refresh || return 1
+  apt_update_index || return 1
   # Some archive CDN edges cache an earlier 404 even while the package exists.
   DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" -o Acquire::http::No-Cache=true -o Acquire::https::No-Cache=true || return 1
  else return "$status";fi
@@ -440,7 +479,7 @@ PY_SUB_BACKUP
  fi
  if [[ -d $BASE/haproxy ]];then haproxy_engine backup "$path/haproxy" >/dev/null || return 1;fi
  if [[ -f $BASE/xhttp/state.json ]];then xhttp_command backup "$path/xhttp.tar.gz" || return 1;fi
- backup_engine manifest "$path" || return 1
+ backup_engine manifest "$path" "$MANAGER_VERSION" "${1:-automatic}" || return 1
  chmod -R go-rwx "$path" || return 1;rm -f -- "$path/.incomplete" || return 1;completed=true; printf '%s\n' "$path"
 )
 restore() (
@@ -451,11 +490,12 @@ restore() (
  prompt_read "$(L '完整备份路径：' 'Full backup directory path: ')" path || return
  path=$(realpath "$path") || return 1
  [[ $path == "$(realpath "$BACKUP")/"* && -f $path/config/config.json && -f $path/sing-box.bin && -f $path/state.json ]] || { err "$(L '备份路径错误' 'Invalid backup path')"; return 1; }
- confirm "$(L '恢复配置并重启？' 'Restore configuration and restart?')" || return 0
  configuration_guard && argo_guard && hop_guard || return 1
  users_guard || return 1
  backup_engine preflight "$path" || return 1
  haproxy_engine check_configs "$path" || return 1
+ backup_engine summary "$path" || return 1
+ confirm "$(L '恢复配置并重启？' 'Restore configuration and restart?')" || return 0
  snap=$(backup) || return 1
  restore_stage=$(mktemp -d "$BASE/restore.XXXXXX") || return 1
  backup_engine restore_plan "$path" "$restore_stage" || return 1
@@ -3134,27 +3174,277 @@ argo_manager(){
  esac
 }
 
-# lib/lifecycle.sh — build-time module; assembled by scripts/build.py.
-uninstall_manager(){
- need_root
- if [[ ! -f $META && -f $BASE/xhttp/state.json ]];then
-  xhttp_command guard || return 1
-  confirm "$(L '备份后卸载本项目的 XHTTP / Xray 与管理脚本？' 'Back up and remove the managed XHTTP/Xray and manager?')" || return 0
-  xhttp_command purge --confirmed || return 1
-  manager_shortcut_remove || return 1
-  local manager_file
-  for manager_file in "$MANAGER_BIN" "$MANAGER_LIB";do
-   if [[ -f $manager_file && ! -L $manager_file ]] && grep -q '^# SKYBYTE Manager V2.1 community manager;' "$manager_file";then rm -f -- "$manager_file" || return 1;fi
-  done
-  say '已卸载；XHTTP 私密备份和未知文件保留。' 'Removed; private XHTTP backups and unknown files retained.'
-  return 0
+uninstall_select(){
+ local mode
+ prompt_options '1. 仅卸载管理脚本（保留服务与配置）
+2. 仅卸载托管服务（保留脚本与备份）
+3. 卸载托管服务与脚本（保留备份）
+0. 返回' '1. Remove manager only (keep services and configuration)
+2. Remove managed services only (keep manager and backups)
+3. Remove services and manager (keep backups)
+0. Back'
+ prompt_read '> ' mode || return 0
+ case $mode in
+  1) uninstall_manager manager;;
+  2) uninstall_manager services;;
+  3) uninstall_manager full;;
+  0|'') return 0;;
+  *) err "$(L '无效选项' 'Invalid choice')";return 1;;
+ esac
+}
+remove_owned_manager(){
+ local file
+ manager_shortcut_remove || return 1
+ for file in "$MANAGER_BIN" "$MANAGER_LIB";do
+  if [[ -f $file && ! -L $file ]] && grep -q '^# SKYBYTE Manager V2.1 community manager;' "$file";then
+   rm -f -- "$file" || return 1
+  fi
+ done
+}
+removal_files(){
+ python3 - "$1" "$BASE" "$journal" "${@:2}" <<'PY_REMOVAL'
+"""One-shot local undo journal. Only original paths enumerated before removal are recoverable."""
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import sys
+import tempfile
+
+action, base, stage, *paths = sys.argv[1:]
+base, stage = Path(base), Path(stage)
+if stage.parent != base or not stage.name.startswith('.uninstall.') or stage.is_symlink():
+    sys.exit('Invalid recovery directory')
+index = stage / 'inventory.json'
+
+
+def record(path):
+    if not path.is_absolute() or '..' in path.parts or any(p.is_symlink() for p in path.parents):
+        raise ValueError('Unsafe parent: ' + str(path))
+    if path in inventory:
+        return
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
+        return
+    item = dict(mode=stat.S_IMODE(st.st_mode), uid=st.st_uid, gid=st.st_gid)
+    inventory[path] = item
+    if stat.S_ISDIR(st.st_mode):
+        item['type'] = 'directory'
+        for child in path.iterdir():
+            if child != base / 'xhttp/backups':
+                record(child)
+    elif stat.S_ISLNK(st.st_mode):
+        item.update(type='link', target=os.readlink(path))
+    elif stat.S_ISREG(st.st_mode):
+        item.update(type='file', copy=str(len(inventory)))
+        shutil.copy2(path, stage / item['copy'], follow_symlinks=False)
+    else:
+        raise ValueError('Unsupported file type: ' + str(path))
+
+
+def recover(path, item):
+    if any(p.is_symlink() for p in path.parents):
+        raise ValueError('Parent replaced')
+    if path.is_symlink():
+        if item['type'] == 'link' and os.readlink(path) == item['target']:
+            return
+        raise ValueError('Unexpected link')
+    # Never overwrite concurrent writes. Removal unlinks the original files.
+    if path.exists():
+        if item['type'] == 'directory' and path.is_dir():
+            return
+        if item['type'] == 'file' and path.is_file():
+            return
+        raise ValueError('Unexpected file type')
+    if item['type'] == 'file':
+        fd, tmp = tempfile.mkstemp(dir=path.parent)
+        os.close(fd)
+        try:
+            source = stage / item['copy']
+            if path == base / 'users.json' and (stage / 'final-ledger').is_file():
+                source = stage / 'final-ledger'
+            shutil.copy2(source, tmp)
+            if os.geteuid() == 0:
+                os.chown(tmp, item['uid'], item['gid'])
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+    elif item['type'] == 'directory':
+        path.mkdir(mode=item['mode'])
+        if os.geteuid() == 0:
+            os.chown(path, item['uid'], item['gid'])
+        path.chmod(item['mode'])
+    else:
+        os.symlink(item['target'], path)
+
+
+if action == 'capture':
+    inventory = {}
+    for name in paths:
+        path = Path(name)
+        if path.is_dir() and path not in [base / d for d in ('acme','users','haproxy','xhttp','xhttp-core')]:
+            raise ValueError('Unexpected directory: ' + name)
+        record(path)
+    index.write_text(json.dumps([(str(k), v) for k, v in inventory.items()]))
+elif action == 'recover':
+    failed = False
+    for name, item in json.loads(index.read_text()):
+        try:
+            recover(Path(name), item)
+        except (OSError, ValueError) as error:
+            print('Recovery failed:', name, error, file=sys.stderr)
+            failed = True
+    sys.exit(int(failed))
+else:
+    sys.exit('Unknown recovery action')
+PY_REMOVAL
+}
+removal_finish(){
+ local rc=$? name active enabled failed=false
+ trap - EXIT
+ if [[ $armed == true && $done != true ]];then
+  err "$(L '卸载中断，失败阶段：' 'Removal interrupted at: ')$phase"
+  cat "$journal/progress" >&2 || :
+  removal_files recover || failed=true
+  if [[ -s $journal/services ]];then
+   systemctl daemon-reload || failed=true
+   while read -r name active enabled;do
+    if [[ $enabled == true ]];then
+     systemctl enable "$name" || { err "enable: $name";failed=true; }
+    elif systemctl is-enabled --quiet "$name";then
+     systemctl disable "$name" || { err "disable: $name";failed=true; }
+    fi
+    if [[ $active == true ]];then
+     if ! systemctl start "$name" || ! systemctl is-active --quiet "$name";then err "start: $name";failed=true;fi
+    elif systemctl is-active --quiet "$name";then
+     systemctl stop "$name" || { err "stop: $name";failed=true; }
+    fi
+   done < "$journal/services"
+  fi
+  if [[ $external == true ]];then
+   warn "$(L '请复核 WARP 客户端和主机规则，外部状态可能已改变。' 'Review external WARP state and host rules manually.')"
+   failed=true
+  fi
+  if [[ $failed == true ]];then
+   err "$(L '回滚可能不完整，保留私密恢复目录：' 'Rollback may be incomplete. Private recovery data: ')$journal"
+  else
+   warn "$(L '已恢复删除的文件及服务状态。' 'Removed files and service states restored.')"
+  fi
+  [[ -z $snap ]] || warn "$(L '备份：' 'Backup: ')$snap"
+  rc=1
  fi
- xhttp_command guard || return 1
+ if [[ $failed != true ]];then rm -rf -- "$journal" || warn "$journal";fi
+ return "$rc"
+}
+removal_step(){
+ phase=$1;shift
+ "$@" || return 1
+ printf '✓ %s\n' "$phase" >> "$journal/progress"
+}
+uninstall_manager() (
+ need_root || return 1
+ local mode=${1:-full} phase=prepare armed=false done=false external=false journal='' snap=''
+ local file name active enabled managed_certs='' main=false extra=false
+ local -a paths=() units=() artifacts=(state.json language.conf hop.nft hop-iptables.sh core-version.json warp-rules.json warp-rules.previous.json nodes.txt subscription-base64.txt v2rayn-nodes.txt v2rayn-subscription.txt shadowrocket-nodes.txt shadowrocket-subscription.txt shadowrocket-native-nodes.txt shadowrocket-native-subscription.txt sing-box-client.json sing-box-client-ipv6.json clash-verge.yaml outbounds.json mihomo-proxies.yaml subscription-notes.txt hy2-client-ca.pem hy2-client-ca.cer hy2-client-ca.mobileconfig)
+ case $mode in manager|services|full) ;; *) return 2;; esac
+ if [[ $mode != services ]];then
+  paths+=("$MANAGER_BIN" "$MANAGER_LIB" "$MANAGER_SHORTCUT")
+ fi
+ if [[ $mode == manager || ( ! -f $META && ! -f $BASE/xhttp/state.json ) ]];then
+  if [[ $mode == services ]];then err "$(L '未发现托管服务' 'No managed services found')";return 1;fi
+  for file in "$SYSTEMD_DIR"/*.service "$SYSTEMD_DIR"/*.timer "$SYSTEMD_DIR"/*.service.d/*.conf;do
+   [[ -f $file ]] || continue
+   if grep -Fq -e "$MANAGER_BIN" -e "$MANAGER_LIB" -e "$MANAGER_SHORTCUT" "$file";then
+    err "$(L '以下服务依赖管理脚本，已取消：' 'Manager required by: ')${file##*/}"
+    return 1
+   fi
+  done
+  mode=manager
+  say '仅移除可识别的脚本和 sb 快捷入口，保留配置、服务与备份。' 'Only recognized manager copies and the sb shortcut will be removed. Services, configuration and backups stay.'
+ else
+  xhttp_command guard || return 1
+  if [[ -f $BASE/xhttp/state.json ]];then
+   extra=true
+   paths+=("$BASE/xhttp" "$BASE/xhttp-core")
+   units+=(skybyte-sb-xhttp.service)
+  fi
+  if [[ -f $META ]];then
+   main=true
+   validate_main_removal || return 1
+   paths+=("$BIN" "$CONF" "$META" "$BASE/users" "$BASE/acme" "$BASE/haproxy")
+   while IFS= read -r file;do [[ -z $file ]] || paths+=("$file");done <<<"$managed_certs"
+   for file in "${artifacts[@]}" users.json argo-state.json argo-server.json argo-empty.yml argo.token cloudflared warp-state.json warp-gateway.json warp-client.json subscriptions.json subscription-backup.crt subscription-backup.key acme-state.json certificate-status.json;do
+    paths+=("$BASE/$file")
+   done
+   units+=(skybyte-warp-gateway.service sing-box.service skybyte-users.service skybyte-argo-node.service skybyte-argo-tunnel.service skybyte-subscriptions.service skybyte-haproxy.service singbox-v2-hop.service skybyte-acme.service skybyte-acme.timer skybyte-certificate.service skybyte-certificate.timer singbox-v2-update.service singbox-v2-update.timer)
+  fi
+  say '将移除以下托管服务及配置，保留私密备份和外部证书。' 'Remove these managed services and configurations. Keep private backups and external certificates.'
+  for name in "${units[@]}";do
+   if [[ -f $SYSTEMD_DIR/$name ]];then printf '  • %s\n' "$name";fi
+  done
+  if [[ $mode == services ]];then say '保留管理脚本与快捷入口。' 'Keep manager and shortcut.'
+  else say '同时移除管理脚本与快捷入口。' 'Also remove the manager and shortcut.';fi
+ fi
+ confirm "$(L '确认执行上述卸载？' 'Confirm the removal described above?')" || return 0
+ if [[ $main == true ]];then
+  snap=$(backup uninstall) || { err "$(L '备份失败，已取消卸载' 'Backup failed; uninstall cancelled')";return 1; }
+ fi
+ journal=$(mktemp -d "$BASE/.uninstall.XXXXXX") || return 1
+ trap removal_finish EXIT
+ trap 'exit 130' INT
+ trap 'exit 143' TERM
+ trap 'exit 129' HUP
+ : > "$journal/progress" || return 1
+ : > "$journal/services" || return 1
+ for name in ${units[@]+"${units[@]}"};do
+  [[ -f $SYSTEMD_DIR/$name ]] || continue
+  paths+=("$SYSTEMD_DIR/$name")
+  active=false;enabled=false
+  if systemctl is-active --quiet "$name";then active=true;fi
+  if systemctl is-enabled --quiet "$name";then enabled=true;fi
+  printf '%s %s %s\n' "$name" "$active" "$enabled" >> "$journal/services" || return 1
+ done
+ removal_files capture "${paths[@]}" || return 1
+ armed=true
+ if [[ $main == true ]];then
+  removal_step users-stop users_stop || return 1
+  if [[ -f $BASE/users.json ]];then
+   removal_step ledger users_engine ledger "$snap" || return 1
+   removal_step manifest backup_engine reseal "$snap" || return 1
+   # Preserve the supervisor's final sample for a late uninstall rollback.
+   cp -p -- "$BASE/users.json" "$journal/final.tmp" || return 1
+   mv -- "$journal/final.tmp" "$journal/final-ledger" || return 1
+  fi
+ fi
+ if [[ $extra == true ]];then removal_step XHTTP xhttp_command purge --confirmed || return 1;fi
+ if [[ $main == true ]];then
+  removal_step subscriptions online_remove || return 1
+  removal_step HAProxy haproxy_engine purge >/dev/null || return 1
+  removal_step ACME acme_remove || return 1
+  removal_step users users_remove || return 1
+  if [[ -f $BASE/warp-client.json ]];then external=true;fi
+  removal_step WARP warp_remove || return 1
+  if [[ -f $BASE/argo-state.json ]];then removal_step Argo argo_remove_internal || return 1;fi
+  removal_step sing-box remove_main_files || return 1
+  removal_step systemd systemctl daemon-reload || return 1
+ fi
+ if [[ $mode != services ]];then removal_step manager remove_owned_manager || return 1;fi
+ done=true
+ ok "$(L '卸载完成；已保留私密备份。' 'Uninstalled; private backups retained.')"
+ [[ -z $snap ]] || say "备份：$snap" "Backup: $snap"
+ if [[ $extra == true ]];then say "XHTTP 备份：$BASE/xhttp/backups" "XHTTP backup: $BASE/xhttp/backups";fi
+ if [[ $main == true ]];then warn "$(L '系统规则和备份中的私钥仍保留，请妥善保管。' 'Host rules and backup private keys remain. Keep them private.')";fi
+)
+
+validate_main_removal(){
  certificate_guard && warp_guard && hop_guard && acme_guard && online_guard && haproxy_guard || return 1
  users_guard || return 1
  check_owned || return 1
  argo_guard || return 1
- local unit snap file description managed_certs
+ local unit file description
  unit="$SYSTEMD_DIR/sing-box.service"
  # Metadata alone is insufficient: refuse to remove another service or a replacement binary symlink.
  if [[ ! -f $unit || -L $unit || -L $BIN || -L $CONF || -L $META ]] ||
@@ -3174,9 +3464,6 @@ uninstall_manager(){
    fi
   fi
  done
- warn "$(L '卸载将停止所有节点，删除本工具的服务、二进制、节点配置及订阅文件。' 'Uninstall stops all nodes and removes managed services, binary, node config and subscription exports.')"
- say '先自动备份并保留备份；外部证书、UFW 规则、BBR 设置和 vnStat 均保留。' 'A backup is created and retained; external certificates, UFW rules, BBR settings and vnStat are kept.'
- confirm "$(L '确认卸载 SKYBYTE Manager 与托管 sing-box？' 'Uninstall SKYBYTE Manager and managed sing-box?')" || return 0
  managed_certs=$(python3 - "$META" "$CONF" <<'PY'
 import json,sys,pathlib
 s=json.load(open(sys.argv[1])); root=pathlib.Path(sys.argv[2]).parent
@@ -3190,36 +3477,24 @@ for value in paths:
  if p.parent==root and p.name in allowed: print(p)
 PY
  ) || return 1
- snap=$(backup) || { err "$(L '备份失败，已取消卸载' 'Backup failed; uninstall cancelled')"; return 1; }
- if [[ -f $BASE/xhttp/state.json ]];then xhttp_command purge --confirmed || return 1;fi
- users_stop || return 1
- if [[ -f $BASE/users.json ]]; then users_engine ledger "$snap" && backup_engine reseal "$snap" || return 1; fi
- online_remove || return 1
- haproxy_engine purge >/dev/null || return 1
- acme_remove || return 1
- users_remove || return 1
- warp_remove || return 1
- if [[ -f $BASE/argo-state.json ]]; then argo_remove_internal || return 1; fi
+}
+remove_main_files(){
+ local unit="$SYSTEMD_DIR/sing-box.service" file
  if [[ -f $SYSTEMD_DIR/singbox-v2-update.timer ]]; then systemctl disable --now singbox-v2-update.timer || return 1; fi
  if [[ -f $SYSTEMD_DIR/singbox-v2-update.service ]]; then systemctl stop singbox-v2-update.service || return 1; fi
  if [[ -f $SYSTEMD_DIR/singbox-v2-hop.service ]]; then systemctl disable --now singbox-v2-hop.service || return 1; fi
- if [[ -f $SYSTEMD_DIR/singbox-v2-hop.service ]] && grep -Fxq "ExecStart=/usr/sbin/nft -f $BASE/hop.nft" "$SYSTEMD_DIR/singbox-v2-hop.service" && command -v nft >/dev/null && nft list table ip singbox_v2_hop >/dev/null 2>&1; then nft delete table ip singbox_v2_hop || return 1; fi
+ if [[ -f $SYSTEMD_DIR/singbox-v2-hop.service ]] && grep -Fxq "ExecStart=/usr/sbin/nft -f $BASE/hop.nft" "$SYSTEMD_DIR/singbox-v2-hop.service" && command -v nft >/dev/null && nft list table ip singbox_v2_hop >/dev/null 2>&1; then external=true;nft delete table ip singbox_v2_hop || return 1; fi
  if [[ -f $SYSTEMD_DIR/skybyte-certificate.timer ]]; then systemctl disable --now skybyte-certificate.timer || return 1; fi
  if [[ -f $SYSTEMD_DIR/skybyte-certificate.service ]]; then systemctl stop skybyte-certificate.service || return 1; fi
- rm -f "$SYSTEMD_DIR/skybyte-certificate.timer" "$SYSTEMD_DIR/skybyte-certificate.service" "$BASE/certificate-status.json"
+ rm -f "$SYSTEMD_DIR/skybyte-certificate.timer" "$SYSTEMD_DIR/skybyte-certificate.service" "$BASE/certificate-status.json" || return 1
  systemctl disable --now sing-box.service || return 1
  # Remove explicit managed files only; never recursively delete user configuration directories.
- rm -f -- "$unit" "$SYSTEMD_DIR/singbox-v2-update.service" "$SYSTEMD_DIR/singbox-v2-update.timer" "$SYSTEMD_DIR/singbox-v2-hop.service" "$BIN" "$CONF"
- while IFS= read -r file; do if [[ -n $file ]]; then rm -f -- "$file"; fi; done <<<"$managed_certs"
- for file in state.json language.conf hop.nft hop-iptables.sh core-version.json warp-rules.json warp-rules.previous.json nodes.txt subscription-base64.txt v2rayn-nodes.txt v2rayn-subscription.txt shadowrocket-nodes.txt shadowrocket-subscription.txt shadowrocket-native-nodes.txt shadowrocket-native-subscription.txt sing-box-client.json sing-box-client-ipv6.json clash-verge.yaml outbounds.json mihomo-proxies.yaml subscription-notes.txt hy2-client-ca.pem hy2-client-ca.cer hy2-client-ca.mobileconfig; do rm -f -- "$BASE/$file"; done
- # Remove executable copies only when they are identifiable manager scripts.
- manager_shortcut_remove || return 1
- for file in "$MANAGER_BIN" "$MANAGER_LIB"; do
-  if [[ -f $file && ! -L $file ]] && grep -q '^# SKYBYTE Manager V2.1 community manager;' "$file"; then rm -f -- "$file"; fi
+ rm -f -- "$unit" "$SYSTEMD_DIR/singbox-v2-update.service" "$SYSTEMD_DIR/singbox-v2-update.timer" "$SYSTEMD_DIR/singbox-v2-hop.service" "$BIN" "$CONF" || return 1
+ while IFS= read -r file; do if [[ -n $file ]]; then rm -f -- "$file" || return 1; fi; done <<<"$managed_certs"
+ for file in "${artifacts[@]}";do
+  if [[ $file == language.conf && $mode == services ]];then continue;fi
+  rm -f -- "$BASE/$file" || return 1
  done
- systemctl daemon-reload || return 1
- ok "$(L '卸载完成；备份保存在：' 'Uninstalled; backup retained at: ')$snap"
- warn "$(L 'UFW 放行规则、BBR 设置和备份中的私钥仍保留，请按需要人工管理。' 'UFW allow rules, BBR settings and backup private keys remain; manage them as needed.')"
 }
 # Manager updates affect script copies, never node credentials or configurations.
 manager_latest(){
@@ -3234,48 +3509,164 @@ assert re.fullmatch(r'sha256:[a-fA-F0-9]{64}',a.get('digest',''))
 print(tag[1:])
 PY
 }
-manager_update_apply(){
- local candidate=$1 version=$2 snapshot=$3 path active=false tunnel=false rc=0 stage subscriptions=false
- local -a targets=("$MANAGER_LIB")
- for path in "$MANAGER_LIB" "$MANAGER_BIN"; do
-  [[ ! -L $path ]] || { err "$(L '管理脚本是符号链接，拒绝覆盖' 'Refusing manager symlink')"; return 1; }
-  if [[ -e $path ]]; then
-   grep -q '^# SKYBYTE Manager V2.1 community manager;' "$path" || { err "$(L '管理脚本归属异常' 'Manager ownership mismatch')"; return 1; }
-   if [[ $path != "$MANAGER_LIB" ]]; then targets+=("$path"); fi
+manager_publish(){
+ local source=$1 path=$2 stage
+ mkdir -p "$(dirname "$path")" || return 1
+ stage=$(mktemp "$path.stage.XXXXXX") || return 1
+ if ! command install -m 700 "$source" "$stage" || ! mv -f -- "$stage" "$path";then
+  rm -f -- "$stage";return 1
+ fi
+}
+manager_resume(){
+ local unit rc=0
+ for unit in ${paused[@]+"${paused[@]}"};do
+  if ! systemctl start "$unit" || ! systemctl is-active --quiet "$unit";then
+   err "$(L '服务未恢复：' 'Service not restored: ')$unit"
+   rc=1
+  fi
+ done
+ return "$rc"
+}
+manager_rollback(){
+ local rc=$? unit path failed=false
+ [[ $committed != true ]] || return "$rc"
+ trap - EXIT
+ if [[ $published == true ]];then
+  for unit in ${paused[@]+"${paused[@]}"};do
+   systemctl stop "$unit" || { err "stop: $unit";failed=true; }
+  done
+  for path in "${targets[@]}";do
+   if [[ -f $snapshot/${path##*/} ]];then
+    manager_publish "$snapshot/${path##*/}" "$path" || { err "restore: $path";failed=true; }
+   else rm -f -- "$path" || failed=true;fi
+  done
+ fi
+ manager_resume || failed=true
+ if [[ $failed == true ]];then
+  err "$(L '管理脚本更新失败，回滚不完整。请检查上述服务及备份：' 'Update failed, rollback incomplete. Check the listed services and backup: ')$snapshot"
+ else
+  err "$(L '更新失败，已恢复旧脚本和先前运行的服务。备份：' 'Update failed. Original scripts and active services restored. Backup: ')$snapshot"
+ fi
+ return 1
+}
+manager_update_apply() (
+ local candidate=$1 version=$2 snapshot=$3 path unit item committed=false published=false
+ local -a targets=("$MANAGER_LIB") paused=()
+ for path in "$MANAGER_LIB" "$MANAGER_BIN";do
+  [[ ! -L $path ]] || { err "$(L '管理脚本是符号链接，拒绝覆盖' 'Refusing manager symlink')";return 1; }
+  if [[ -e $path ]];then
+   if [[ ! -f $path ]] || ! grep -q '^# SKYBYTE Manager V2.1 community manager;' "$path";then
+    err "$(L '管理脚本归属异常' 'Manager ownership mismatch')";return 1
+   fi
+   if [[ $path != "$MANAGER_LIB" ]];then targets+=("$path");fi
   fi
  done
  bash -n "$candidate" && [[ $(bash "$candidate" --self-check) == "$version" ]] || return 1
  users_guard && argo_guard && online_guard || return 1
  mkdir -m 700 "$snapshot" || return 1
- for path in "${targets[@]}"; do
-  if [[ -f $path ]]; then cp -p "$path" "$snapshot/$(basename "$path")" || return 1; fi
+ for path in "${targets[@]}";do
+  if [[ -f $path ]];then cp -p "$path" "$snapshot/${path##*/}" || return 1;fi
  done
- if [[ -f $BASE/users.json ]] && systemctl is-active --quiet skybyte-users.service; then active=true; users_stop || return 1; fi
- if [[ -f $BASE/argo-state.json ]] && systemctl is-active --quiet skybyte-argo-tunnel.service; then tunnel=true; systemctl stop skybyte-argo-tunnel.service || { [[ $active != true ]] || users_start; return 1; }; fi
- if [[ -f $BASE/subscriptions.json ]] && systemctl is-active --quiet skybyte-subscriptions.service;then subscriptions=true;systemctl stop skybyte-subscriptions.service || { [[ $active != true ]] || users_start;[[ $tunnel != true ]] || systemctl start skybyte-argo-tunnel.service;return 1; };fi
- for path in "${targets[@]}"; do
-  mkdir -p "$(dirname "$path")" || { rc=1; break; }
-  # Rename within the target filesystem, including when the running script is replaced.
-  stage=$(mktemp "$path.stage.XXXXXX") || { rc=1; break; }
-  if ! command install -m 700 "$candidate" "$stage" || ! mv -f "$stage" "$path"; then rm -f "$stage"; rc=1; break; fi
+ trap manager_rollback EXIT
+ trap 'exit 130' INT
+ trap 'exit 143' TERM
+ trap 'exit 129' HUP
+ for item in users.json:skybyte-users.service argo-state.json:skybyte-argo-tunnel.service subscriptions.json:skybyte-subscriptions.service;do
+  unit=${item#*:}
+  if [[ -f $BASE/${item%:*} ]] && systemctl is-active --quiet "$unit";then
+   paused+=("$unit")
+   printf '%s\n' "$unit" >> "$snapshot/active-services" || return 1
+   systemctl stop "$unit" || return 1
+  fi
  done
- if [[ $rc == 0 && $active == true ]]; then systemctl start skybyte-users.service && systemctl is-active --quiet skybyte-users.service || rc=1; fi
- if [[ $rc == 0 && $tunnel == true ]]; then systemctl start skybyte-argo-tunnel.service && systemctl is-active --quiet skybyte-argo-tunnel.service || rc=1; fi
- if [[ $rc == 0 && $subscriptions == true ]];then systemctl start skybyte-subscriptions.service && systemctl is-active --quiet skybyte-subscriptions.service || rc=1;fi
- if [[ $rc != 0 ]]; then
-  [[ $active != true ]] || systemctl stop skybyte-users.service || :
-  [[ $tunnel != true ]] || systemctl stop skybyte-argo-tunnel.service || :
-  [[ $subscriptions != true ]] || systemctl stop skybyte-subscriptions.service || :
-  for path in "${targets[@]}"; do
-   if [[ -f $snapshot/$(basename "$path") ]]; then command install -m 700 "$snapshot/$(basename "$path")" "$path" || return 1; else rm -f "$path"; fi
-  done
-  [[ $active != true ]] || systemctl start skybyte-users.service || :
-  [[ $tunnel != true ]] || systemctl start skybyte-argo-tunnel.service || :
-  [[ $subscriptions != true ]] || systemctl start skybyte-subscriptions.service || :
-  err "$(L '管理脚本更新失败，已回滚脚本' 'Manager update failed; script copies rolled back')"; return 1
- fi
+ published=true
+ for path in "${targets[@]}";do manager_publish "$candidate" "$path" || return 1;done
+ manager_resume || return 1
+ committed=true
+ trap - EXIT
  ok "$(L '管理脚本更新完成：' 'Manager updated: ')v$version"
  say "脚本备份：$snapshot" "Script backup: $snapshot"
+ if ! manager_history complete "$snapshot";then warn "$(L '备份保留，未自动清理历史版本' 'Backup retained. History cleanup skipped.')";fi
+)
+manager_history(){
+ python3 - "$BASE/manager-backups" "$MANAGER_VERSION" "${MANAGER_LIB##*/}" "${MANAGER_BIN##*/}" "$@" <<'PY_HISTORY'
+"""Rotate only completed, unmodified script backups. Never touch configuration archives."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+import time
+
+directory, version, lib, command, action, *args = sys.argv[1:]
+root = Path(directory)
+if root.is_symlink():
+    sys.exit('Unsafe manager history directory')
+root.mkdir(mode=0o700, exist_ok=True)
+policy = root / '.keep'
+if policy.is_symlink():
+    sys.exit('Unsafe retention path')
+keep = int(policy.read_text()) if policy.exists() else 10
+marker = '.skybyte-update.json'
+
+
+def hashes(folder):
+    result = {}
+    for f in folder.iterdir():
+        if f.is_symlink() or not f.is_file():
+            raise ValueError('Unexpected entry')
+        if f.name == marker:
+            continue
+        if f.name not in (lib, command, 'active-services'):
+            raise ValueError('Foreign file')
+        result[f.name] = hashlib.sha256(f.read_bytes()).hexdigest()
+    return result
+
+
+if action == 'complete':
+    target = Path(args[0])
+    if target.parent != root or target.is_symlink():
+        sys.exit('Unmanaged backup location')
+    data = dict(version=version, created=time.time_ns(), files=hashes(target))
+    with (target / marker).open('x') as out:
+        json.dump(data, out)
+elif action in ('preview', 'set'):
+    keep = int(args[0])
+else:
+    sys.exit('Invalid history action')
+if not 1 <= keep <= 1000:
+    sys.exit('Retention must be 1–1000 / 保留数量应在 1–1000 之间')
+if action == 'set':
+    fd, name = tempfile.mkstemp(dir=root)
+    with os.fdopen(fd, 'w') as out:
+        out.write(str(keep))
+    os.replace(name, policy)
+
+entries = []
+for folder in root.iterdir():
+    if folder.is_symlink() or not folder.is_dir() or not re.fullmatch(r'\d{8}-\d{6}-\d+', folder.name):
+        continue
+    meta = folder / marker
+    if meta.is_symlink() or not meta.is_file():
+        continue
+    try:
+        info = json.loads(meta.read_text())
+        if isinstance(info, dict) and type(info.get('created')) is int and info.get('files') == hashes(folder):
+            entries.append((info['created'], folder, info))
+    except (OSError, ValueError):
+        continue
+for _, folder, info in sorted(entries, reverse=True)[keep:]:
+    if action == 'complete' and folder == target:
+        continue
+    print('清理 / Prune:', folder)
+    if action != 'preview':
+        for filename in info['files']:
+            (folder / filename).unlink()
+        (folder / marker).unlink()
+        folder.rmdir()
+PY_HISTORY
 }
 manager_update(){
  local tmp version digest snapshot rc
@@ -3289,7 +3680,7 @@ import sys
 sys.exit(0 if tuple(map(int,sys.argv[2].split('.')))>tuple(map(int,sys.argv[1].split('.'))) else 1)
 PY
  then rm -rf "$tmp"; warn "$(L '当前版本更新，不自动降级' 'Current version is newer; refusing downgrade')"; return 0; fi
- confirm "$(L '更新管理脚本？受限用户和 Argo 隧道会短暂重启。' 'Update manager? Quota users and Argo tunnel briefly restart.')" || { rm -rf "$tmp"; return 0; }
+ confirm "$(L '更新管理脚本？正在运行的用户配额、Argo 隧道和 HTTPS 订阅服务会短暂重启。' 'Update manager? Active quota, Argo tunnel and HTTPS subscription services will briefly restart.')" || { rm -rf "$tmp"; return 0; }
  digest=$(python3 - "$tmp/release.json" <<'PY'
 import json,sys
 print(next(a['digest'][7:] for a in json.load(open(sys.argv[1]))['assets'] if a['name']=='singbox-v2.sh'))
@@ -3301,7 +3692,7 @@ import hashlib,sys
 sys.exit(0 if hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest()==sys.argv[2].lower() else 1)
 PY
  then rm -rf "$tmp"; err "$(L '下载或 SHA256 验证失败' 'Download or SHA256 verification failed')"; return 1; fi
- mkdir -p "$BASE/manager-backups"
+ if [[ -L $BASE/manager-backups ]] || ! mkdir -p "$BASE/manager-backups";then rm -rf "$tmp";return 1;fi
  snapshot="$BASE/manager-backups/$(date +%Y%m%d-%H%M%S)-$RANDOM"
  rc=0; manager_update_apply "$tmp/candidate" "$version" "$snapshot" || rc=$?
  rm -rf "$tmp"; return "$rc"
@@ -7119,7 +7510,7 @@ core_versions(){
 backup_engine(){
  python3 - "$BASE" "$BACKUP" "$CONF" "$BIN" "$@" <<'PY_BACKUP'
 """Private managed backups: integrity, preflight, bounded archive import and opt-in pruning."""
-import hashlib,json,os,pathlib,shutil,subprocess,sys,tarfile,tempfile,time
+import re,hashlib,json,os,pathlib,shutil,subprocess,sys,tarfile,tempfile,time
 base,backups,conf,binary,action,*args=sys.argv[1:];base=pathlib.Path(base);backups=pathlib.Path(backups);conf=pathlib.Path(conf)
 OWNER='SKYBYTE backup v1'
 def contained(value):
@@ -7150,16 +7541,18 @@ def replace_from_file(path,source,mode=0o600):
  finally:
   if os.path.exists(tmp):os.unlink(tmp)
 
-def manifest(root,replace=False):
+def manifest(root,replace=False,version="unknown",kind="automatic"):
  contents=files(root)
  if len(contents)>10000:raise ValueError('Too many backup files')
  d={'owner':OWNER,'schema':1,'created_at':int(time.time()),'files':{n:file_digest(p) for n,p in contents.items()}}
+ d.update(manager_version=version,kind=kind)
  target=root/'backup-manifest.json'
  if target.is_symlink():raise ValueError('Manifest symlink')
  if target.exists():
   old=json.loads(target.read_text())
   if not replace or old.get('owner')!=OWNER or old.get('schema')!=1:raise ValueError('Manifest exists or ownership mismatch')
-  d['created_at']=old['created_at']
+  for key in ('created_at','kind','manager_version'):
+   d[key]=old.get(key,'unknown')
  fd,tmp=tempfile.mkstemp(dir=root)
  with os.fdopen(fd,'w') as f:json.dump(d,f,indent=2);f.flush();os.fsync(f.fileno())
  os.replace(tmp,target)
@@ -7204,7 +7597,9 @@ def managed():
  for p in backups.iterdir():
   if p.is_symlink() or not p.is_dir():continue
   try:
+   if (p/'backup-manifest.json').is_symlink() or (p/'.incomplete').exists():continue
    d=json.loads((p/'backup-manifest.json').read_text())
+   if not isinstance(d,dict) or type(d.get('created_at'))!=int or not 0<=d['created_at']<=253402300799:continue
    if d.get('owner')==OWNER and d.get('schema')==1:result.append((d['created_at'],p))
   except (OSError,ValueError,KeyError):continue
  return [p for _,p in sorted(result,key=lambda t:(t[0],t[1].name),reverse=True)]
@@ -7257,14 +7652,44 @@ def restore_files(value,rollback=False):
    if source.is_symlink() or not source.is_file():raise ValueError('Invalid restore source')
    replace_from_file(dest,source,mode)
 
-if action=='manifest':manifest(pathlib.Path(args[0]))
+def describe(root):
+ header=root/'backup-manifest.json'
+ data=json.loads(header.read_text()) if header.exists() and not header.is_symlink() else {}
+ version=str(data.get('manager_version',''))
+ if not re.fullmatch(r'\d+\.\d+\.\d+',version):version='?'
+ kind={'manual':'手动/manual','automatic':'自动/auto','uninstall':'卸载/uninstall'}.get(str(data.get('kind')),'旧版/legacy')
+ if root.name.startswith('import-'):kind='导入/import'
+ stamp=time.strftime('%Y-%m-%d %H:%M:%S %Z',time.localtime(data.get('created_at',root.stat().st_mtime)))
+ size=sum(f.stat().st_size for f in files(root).values())
+ print(f'{stamp} | {kind} | v{version} | {size} bytes | {root}')
+
+def summary(root):
+ describe(root)
+ # Compare categories, never render credentials or configuration values.
+ before=json.loads(conf.read_text())
+ after=json.loads((root/'config/config.json').read_text())
+ for field in ('inbounds','outbounds','route','dns','log','experimental'):
+  if before.get(field)!=after.get(field):print('差异 / Changed:',field)
+ other=set(before)|set(after)
+ other-=set(('inbounds','outbounds','route','dns','log','experimental'))
+ if any(before.get(k)!=after.get(k) for k in other):print('其他字段有变化 / Other settings differ')
+ print('入站数量 / Inbounds:',len(before.get('inbounds',[])),'->',len(after.get('inbounds',[])))
+ for name,live in [('state.json',base/'state.json'),('sing-box.bin',pathlib.Path(binary))]:
+  if not live.is_file() or file_digest(live)!=file_digest(root/name):print('差异 / Changed:',name)
+ for name in ('users.json','subscriptions.json','acme','haproxy','xhttp.tar.gz','warp-state.json','argo-state.json'):
+  if (root/name).exists():print('备份包含 / Includes:',name)
+ print('备份可能含私钥和令牌，请勿分享。/ Private keys and tokens may be present. Do not share.')
+
+if action=='manifest':manifest(pathlib.Path(args[0]),False,*args[1:])
+elif action=='summary':summary(contained(args[0]))
 elif action=='reseal':manifest(contained(args[0]),True)
 elif action=='preflight':check(contained(args[0]));print('Backup integrity/configuration preflight passed')
 elif action=='restore_plan':restore_plan(contained(args[0]),args[1])
 elif action=='restore_apply':restore_files(args[0])
 elif action=='restore_rollback':restore_files(args[0],True)
 elif action=='list':
- for p in managed():print(p.name+' | '+str(sum(f.stat().st_size for f in files(p).values()))+' bytes | '+str(p))
+ print('私密备份，请勿分享 / Private backups: do not share')
+ for p in managed():describe(p)
 elif action=='archive':
  root=contained(args[0]);verify(root,True)
  with tarfile.open(args[1],'w:gz') as tar:
@@ -7296,7 +7721,6 @@ else:raise ValueError('Unknown backup operation')
 PY_BACKUP
 }
 backup_tools(){
- check_owned || return 1
  local choice path output keep pass tmp
  # --menu renders only; a numeric argument executes one selected operation.
  if [[ $# == 0 || $1 == --menu ]]; then
@@ -7305,21 +7729,31 @@ backup_tools(){
 3. 恢复预检
 4. 加密导出
 5. 导入加密备份
-6. 保留数量 / 清理
+6. 配置备份保留数量 / 清理
+7. 管理脚本历史版本保留数量
 0. 返回' '1. List
 2. Create
 3. Restore preflight
 4. Encrypted export
 5. Import encrypted backup
-6. Retention cleanup
+6. Configuration backup retention
+7. Manager update retention
 0. Back'
  [[ ${1:-} != --menu ]] || return 0
  prompt_read '> ' choice || return 0
  else
   choice=$1
  fi
+ case $choice in 0|1|7) ;; *) check_owned || return 1;; esac
  case $choice in
-  1) backup_engine list;; 2) backup;;
+  1) backup_engine list;; 2) backup manual;;
+  7)
+   prompt_read "$(L '保留最近几次成功升级前的脚本备份 [10]：' 'Successful update snapshots to keep [10]: ')" keep || return 0
+   keep=${keep:-10}
+   manager_history preview "$keep" || return 1
+   confirm "$(L '保存此设置并清理列出的脚本备份？' 'Save retention and prune listed manager backups?')" || return 0
+   manager_history set "$keep" || return 1
+   ok "$(L '已设置脚本备份保留数量：' 'Manager backup retention: ')$keep";;
   3) prompt_read "$(L '备份目录：' 'Backup directory: ')" path || return 0;backup_engine preflight "$path";;
   4)
    prompt_read "$(L '备份目录：' 'Backup directory: ')" path || return 0
@@ -9302,7 +9736,7 @@ XHTTP: a → 3 starts guided deployment; a → 6 selects manual parameters; b �
 12. HAProxy TCP passthrough: main d → 11, then 12 for help. A may run only the TCP forwarder; B runs the authenticated Reality/Trojan node. On the phone, keep B's credentials/SNI/TLS trust and change only the address/port to A. HY2/raw UDP are unsupported. User quotas belong on B. This menu has separate backup/restore/uninstall controls; full sing-box backups include a haproxy subdirectory for separate restoration.
 13. Reality target checks: main d → 12. Check configured targets or a custom hostname/port/SNI; verify DNS, TCP, TLS 1.3, certificate and HTTP/2. Read-only, with bounded network timeouts; this does not test client-to-VPS connectivity.
 14. Node parameters: main b → 7 shows UUID/public key/short ID/SNI. Important data is stored on this VPS: keep it private and install/enable a firewall through d → 2 after allowing SSH and node ports.
-15. Installation checks run automatically; there is no separate preflight menu. New installs and Reality additions run preflight checks; local binds do not prove public inbound access. The short HTTPS install entry is sky9119.cc/sb.sh.
+15. Installation checks run automatically; there is no separate preflight menu. New installs and Reality additions run preflight checks; local binds do not prove public inbound access. Use the version-pinned install command in the release README.
 CLI: --help, --self-check, --check-port HOST PORT. Maintenance flags are used by owned systemd services.
 HELP_EN
  else cat <<'HELP_ZH'
@@ -9322,7 +9756,7 @@ XHTTP：a → 3 自动部署；a → 6 手动安装；b → 11 管理节点。�
 12. HAProxy TCP 透传：主菜单d → 11，再选12查看说明。A 可只运行 TCP 转发，B 运行带认证的 Reality/Trojan 节点；手机保留 B 的认证、SNI及TLS验证，仅改连接地址和端口为 A。不支持 HY2/原生UDP。配额在 B 管理。本菜单可单独备份、恢复与卸载，完整 sing-box 备份中的 haproxy 子目录需单独恢复。
 13. Reality 握手检测：主菜单 d → 12。检测当前目标或自定义域名/端口/SNI；检查 DNS、TCP、TLS 1.3、证书和 HTTP/2。只读且有网络超时，不代表客户端到 VPS 已连通。
 14. 节点参数：主菜单 b → 7 查看 UUID、公钥、Short ID 和 SNI。重要数据保存在本 VPS，请做好保密；务必通过 d → 2 安装并启用防火墙，先放行 SSH 和实际节点端口。
-15. 新装及追加 Reality 会自动检查，独立的安装前检测菜单已移除。端口可绑定不等于公网入站连通；短安装入口为 sky9119.cc/sb.sh。
+15. 新装及追加 Reality 会自动检查，独立的安装前检测菜单已移除。端口可绑定不等于公网入站连通；请从发布版 README 复制带版本和校验值的命令。
 命令行：--help、--self-check。维护参数供本工具的 systemd 服务使用。
 HELP_ZH
  fi
@@ -12095,7 +12529,7 @@ sub_menu(){
   6)
    say ' 1. 切换语言' ' 1. Change language'
    say ' 2. 法律与隐私声明' ' 2. Legal and privacy notice'
-   say ' 3. 卸载 SKYBYTE Manager / sing-box' ' 3. Uninstall SKYBYTE Manager / sing-box'
+   say ' 3. 分项卸载脚本或服务' ' 3. Remove manager, services or both'
    say ' 4. 使用说明' ' 4. Usage guide'
    ;;
  esac
@@ -12174,8 +12608,8 @@ dispatch_action(){
  rescue) rescue_menu "$@";;
  debian_security_update) debian_security_update;;
  manager_update) manager_update;; certificate) certificate_menu "$@";; resources) report_output resource_info;;
- update) core_versions "$@";; settings) node_settings "$@";; online) online_menu "$@";; acme) acme_menu "$@";; backup_tools) backup_tools "$@";; help) usage_help;; backup) backup;; restore) restore;;
- language) select_language && startup_info;; notice) notice;; uninstall) uninstall_manager;;
+ update) core_versions "$@";; settings) node_settings "$@";; online) online_menu "$@";; acme) acme_menu "$@";; backup_tools) backup_tools "$@";; help) usage_help;; backup) backup manual;; restore) restore;;
+ language) select_language && startup_info;; notice) notice;; uninstall) uninstall_select;;
  esac
 }
 run_menu_action(){

@@ -1,5 +1,5 @@
 """Private managed backups: integrity, preflight, bounded archive import and opt-in pruning."""
-import hashlib,json,os,pathlib,shutil,subprocess,sys,tarfile,tempfile,time
+import re,hashlib,json,os,pathlib,shutil,subprocess,sys,tarfile,tempfile,time
 base,backups,conf,binary,action,*args=sys.argv[1:];base=pathlib.Path(base);backups=pathlib.Path(backups);conf=pathlib.Path(conf)
 OWNER='SKYBYTE backup v1'
 def contained(value):
@@ -30,16 +30,18 @@ def replace_from_file(path,source,mode=0o600):
  finally:
   if os.path.exists(tmp):os.unlink(tmp)
 
-def manifest(root,replace=False):
+def manifest(root,replace=False,version="unknown",kind="automatic"):
  contents=files(root)
  if len(contents)>10000:raise ValueError('Too many backup files')
  d={'owner':OWNER,'schema':1,'created_at':int(time.time()),'files':{n:file_digest(p) for n,p in contents.items()}}
+ d.update(manager_version=version,kind=kind)
  target=root/'backup-manifest.json'
  if target.is_symlink():raise ValueError('Manifest symlink')
  if target.exists():
   old=json.loads(target.read_text())
   if not replace or old.get('owner')!=OWNER or old.get('schema')!=1:raise ValueError('Manifest exists or ownership mismatch')
-  d['created_at']=old['created_at']
+  for key in ('created_at','kind','manager_version'):
+   d[key]=old.get(key,'unknown')
  fd,tmp=tempfile.mkstemp(dir=root)
  with os.fdopen(fd,'w') as f:json.dump(d,f,indent=2);f.flush();os.fsync(f.fileno())
  os.replace(tmp,target)
@@ -84,7 +86,9 @@ def managed():
  for p in backups.iterdir():
   if p.is_symlink() or not p.is_dir():continue
   try:
+   if (p/'backup-manifest.json').is_symlink() or (p/'.incomplete').exists():continue
    d=json.loads((p/'backup-manifest.json').read_text())
+   if not isinstance(d,dict) or type(d.get('created_at'))!=int or not 0<=d['created_at']<=253402300799:continue
    if d.get('owner')==OWNER and d.get('schema')==1:result.append((d['created_at'],p))
   except (OSError,ValueError,KeyError):continue
  return [p for _,p in sorted(result,key=lambda t:(t[0],t[1].name),reverse=True)]
@@ -137,14 +141,44 @@ def restore_files(value,rollback=False):
    if source.is_symlink() or not source.is_file():raise ValueError('Invalid restore source')
    replace_from_file(dest,source,mode)
 
-if action=='manifest':manifest(pathlib.Path(args[0]))
+def describe(root):
+ header=root/'backup-manifest.json'
+ data=json.loads(header.read_text()) if header.exists() and not header.is_symlink() else {}
+ version=str(data.get('manager_version',''))
+ if not re.fullmatch(r'\d+\.\d+\.\d+',version):version='?'
+ kind={'manual':'手动/manual','automatic':'自动/auto','uninstall':'卸载/uninstall'}.get(str(data.get('kind')),'旧版/legacy')
+ if root.name.startswith('import-'):kind='导入/import'
+ stamp=time.strftime('%Y-%m-%d %H:%M:%S %Z',time.localtime(data.get('created_at',root.stat().st_mtime)))
+ size=sum(f.stat().st_size for f in files(root).values())
+ print(f'{stamp} | {kind} | v{version} | {size} bytes | {root}')
+
+def summary(root):
+ describe(root)
+ # Compare categories, never render credentials or configuration values.
+ before=json.loads(conf.read_text())
+ after=json.loads((root/'config/config.json').read_text())
+ for field in ('inbounds','outbounds','route','dns','log','experimental'):
+  if before.get(field)!=after.get(field):print('差异 / Changed:',field)
+ other=set(before)|set(after)
+ other-=set(('inbounds','outbounds','route','dns','log','experimental'))
+ if any(before.get(k)!=after.get(k) for k in other):print('其他字段有变化 / Other settings differ')
+ print('入站数量 / Inbounds:',len(before.get('inbounds',[])),'->',len(after.get('inbounds',[])))
+ for name,live in [('state.json',base/'state.json'),('sing-box.bin',pathlib.Path(binary))]:
+  if not live.is_file() or file_digest(live)!=file_digest(root/name):print('差异 / Changed:',name)
+ for name in ('users.json','subscriptions.json','acme','haproxy','xhttp.tar.gz','warp-state.json','argo-state.json'):
+  if (root/name).exists():print('备份包含 / Includes:',name)
+ print('备份可能含私钥和令牌，请勿分享。/ Private keys and tokens may be present. Do not share.')
+
+if action=='manifest':manifest(pathlib.Path(args[0]),False,*args[1:])
+elif action=='summary':summary(contained(args[0]))
 elif action=='reseal':manifest(contained(args[0]),True)
 elif action=='preflight':check(contained(args[0]));print('Backup integrity/configuration preflight passed')
 elif action=='restore_plan':restore_plan(contained(args[0]),args[1])
 elif action=='restore_apply':restore_files(args[0])
 elif action=='restore_rollback':restore_files(args[0],True)
 elif action=='list':
- for p in managed():print(p.name+' | '+str(sum(f.stat().st_size for f in files(p).values()))+' bytes | '+str(p))
+ print('私密备份，请勿分享 / Private backups: do not share')
+ for p in managed():describe(p)
 elif action=='archive':
  root=contained(args[0]);verify(root,True)
  with tarfile.open(args[1],'w:gz') as tar:

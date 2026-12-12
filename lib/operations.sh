@@ -11,48 +11,89 @@ assert re.fullmatch(r'sha256:[a-fA-F0-9]{64}',a.get('digest',''))
 print(tag[1:])
 PY
 }
-manager_update_apply(){
- local candidate=$1 version=$2 snapshot=$3 path active=false tunnel=false rc=0 stage subscriptions=false
- local -a targets=("$MANAGER_LIB")
- for path in "$MANAGER_LIB" "$MANAGER_BIN"; do
-  [[ ! -L $path ]] || { err "$(L '管理脚本是符号链接，拒绝覆盖' 'Refusing manager symlink')"; return 1; }
-  if [[ -e $path ]]; then
-   grep -q '^# SKYBYTE Manager V2.1 community manager;' "$path" || { err "$(L '管理脚本归属异常' 'Manager ownership mismatch')"; return 1; }
-   if [[ $path != "$MANAGER_LIB" ]]; then targets+=("$path"); fi
+manager_publish(){
+ local source=$1 path=$2 stage
+ mkdir -p "$(dirname "$path")" || return 1
+ stage=$(mktemp "$path.stage.XXXXXX") || return 1
+ if ! command install -m 700 "$source" "$stage" || ! mv -f -- "$stage" "$path";then
+  rm -f -- "$stage";return 1
+ fi
+}
+manager_resume(){
+ local unit rc=0
+ for unit in ${paused[@]+"${paused[@]}"};do
+  if ! systemctl start "$unit" || ! systemctl is-active --quiet "$unit";then
+   err "$(L '服务未恢复：' 'Service not restored: ')$unit"
+   rc=1
+  fi
+ done
+ return "$rc"
+}
+manager_rollback(){
+ local rc=$? unit path failed=false
+ [[ $committed != true ]] || return "$rc"
+ trap - EXIT
+ if [[ $published == true ]];then
+  for unit in ${paused[@]+"${paused[@]}"};do
+   systemctl stop "$unit" || { err "stop: $unit";failed=true; }
+  done
+  for path in "${targets[@]}";do
+   if [[ -f $snapshot/${path##*/} ]];then
+    manager_publish "$snapshot/${path##*/}" "$path" || { err "restore: $path";failed=true; }
+   else rm -f -- "$path" || failed=true;fi
+  done
+ fi
+ manager_resume || failed=true
+ if [[ $failed == true ]];then
+  err "$(L '管理脚本更新失败，回滚不完整。请检查上述服务及备份：' 'Update failed, rollback incomplete. Check the listed services and backup: ')$snapshot"
+ else
+  err "$(L '更新失败，已恢复旧脚本和先前运行的服务。备份：' 'Update failed. Original scripts and active services restored. Backup: ')$snapshot"
+ fi
+ return 1
+}
+manager_update_apply() (
+ local candidate=$1 version=$2 snapshot=$3 path unit item committed=false published=false
+ local -a targets=("$MANAGER_LIB") paused=()
+ for path in "$MANAGER_LIB" "$MANAGER_BIN";do
+  [[ ! -L $path ]] || { err "$(L '管理脚本是符号链接，拒绝覆盖' 'Refusing manager symlink')";return 1; }
+  if [[ -e $path ]];then
+   if [[ ! -f $path ]] || ! grep -q '^# SKYBYTE Manager V2.1 community manager;' "$path";then
+    err "$(L '管理脚本归属异常' 'Manager ownership mismatch')";return 1
+   fi
+   if [[ $path != "$MANAGER_LIB" ]];then targets+=("$path");fi
   fi
  done
  bash -n "$candidate" && [[ $(bash "$candidate" --self-check) == "$version" ]] || return 1
  users_guard && argo_guard && online_guard || return 1
  mkdir -m 700 "$snapshot" || return 1
- for path in "${targets[@]}"; do
-  if [[ -f $path ]]; then cp -p "$path" "$snapshot/$(basename "$path")" || return 1; fi
+ for path in "${targets[@]}";do
+  if [[ -f $path ]];then cp -p "$path" "$snapshot/${path##*/}" || return 1;fi
  done
- if [[ -f $BASE/users.json ]] && systemctl is-active --quiet skybyte-users.service; then active=true; users_stop || return 1; fi
- if [[ -f $BASE/argo-state.json ]] && systemctl is-active --quiet skybyte-argo-tunnel.service; then tunnel=true; systemctl stop skybyte-argo-tunnel.service || { [[ $active != true ]] || users_start; return 1; }; fi
- if [[ -f $BASE/subscriptions.json ]] && systemctl is-active --quiet skybyte-subscriptions.service;then subscriptions=true;systemctl stop skybyte-subscriptions.service || { [[ $active != true ]] || users_start;[[ $tunnel != true ]] || systemctl start skybyte-argo-tunnel.service;return 1; };fi
- for path in "${targets[@]}"; do
-  mkdir -p "$(dirname "$path")" || { rc=1; break; }
-  # Rename within the target filesystem, including when the running script is replaced.
-  stage=$(mktemp "$path.stage.XXXXXX") || { rc=1; break; }
-  if ! command install -m 700 "$candidate" "$stage" || ! mv -f "$stage" "$path"; then rm -f "$stage"; rc=1; break; fi
+ trap manager_rollback EXIT
+ trap 'exit 130' INT
+ trap 'exit 143' TERM
+ trap 'exit 129' HUP
+ for item in users.json:skybyte-users.service argo-state.json:skybyte-argo-tunnel.service subscriptions.json:skybyte-subscriptions.service;do
+  unit=${item#*:}
+  if [[ -f $BASE/${item%:*} ]] && systemctl is-active --quiet "$unit";then
+   paused+=("$unit")
+   printf '%s\n' "$unit" >> "$snapshot/active-services" || return 1
+   systemctl stop "$unit" || return 1
+  fi
  done
- if [[ $rc == 0 && $active == true ]]; then systemctl start skybyte-users.service && systemctl is-active --quiet skybyte-users.service || rc=1; fi
- if [[ $rc == 0 && $tunnel == true ]]; then systemctl start skybyte-argo-tunnel.service && systemctl is-active --quiet skybyte-argo-tunnel.service || rc=1; fi
- if [[ $rc == 0 && $subscriptions == true ]];then systemctl start skybyte-subscriptions.service && systemctl is-active --quiet skybyte-subscriptions.service || rc=1;fi
- if [[ $rc != 0 ]]; then
-  [[ $active != true ]] || systemctl stop skybyte-users.service || :
-  [[ $tunnel != true ]] || systemctl stop skybyte-argo-tunnel.service || :
-  [[ $subscriptions != true ]] || systemctl stop skybyte-subscriptions.service || :
-  for path in "${targets[@]}"; do
-   if [[ -f $snapshot/$(basename "$path") ]]; then command install -m 700 "$snapshot/$(basename "$path")" "$path" || return 1; else rm -f "$path"; fi
-  done
-  [[ $active != true ]] || systemctl start skybyte-users.service || :
-  [[ $tunnel != true ]] || systemctl start skybyte-argo-tunnel.service || :
-  [[ $subscriptions != true ]] || systemctl start skybyte-subscriptions.service || :
-  err "$(L '管理脚本更新失败，已回滚脚本' 'Manager update failed; script copies rolled back')"; return 1
- fi
+ published=true
+ for path in "${targets[@]}";do manager_publish "$candidate" "$path" || return 1;done
+ manager_resume || return 1
+ committed=true
+ trap - EXIT
  ok "$(L '管理脚本更新完成：' 'Manager updated: ')v$version"
  say "脚本备份：$snapshot" "Script backup: $snapshot"
+ if ! manager_history complete "$snapshot";then warn "$(L '备份保留，未自动清理历史版本' 'Backup retained. History cleanup skipped.')";fi
+)
+manager_history(){
+ python3 - "$BASE/manager-backups" "$MANAGER_VERSION" "${MANAGER_LIB##*/}" "${MANAGER_BIN##*/}" "$@" <<'PY_HISTORY'
+# @include manager_history.py
+PY_HISTORY
 }
 manager_update(){
  local tmp version digest snapshot rc
@@ -66,7 +107,7 @@ import sys
 sys.exit(0 if tuple(map(int,sys.argv[2].split('.')))>tuple(map(int,sys.argv[1].split('.'))) else 1)
 PY
  then rm -rf "$tmp"; warn "$(L '当前版本更新，不自动降级' 'Current version is newer; refusing downgrade')"; return 0; fi
- confirm "$(L '更新管理脚本？受限用户和 Argo 隧道会短暂重启。' 'Update manager? Quota users and Argo tunnel briefly restart.')" || { rm -rf "$tmp"; return 0; }
+ confirm "$(L '更新管理脚本？正在运行的用户配额、Argo 隧道和 HTTPS 订阅服务会短暂重启。' 'Update manager? Active quota, Argo tunnel and HTTPS subscription services will briefly restart.')" || { rm -rf "$tmp"; return 0; }
  digest=$(python3 - "$tmp/release.json" <<'PY'
 import json,sys
 print(next(a['digest'][7:] for a in json.load(open(sys.argv[1]))['assets'] if a['name']=='singbox-v2.sh'))
@@ -78,7 +119,7 @@ import hashlib,sys
 sys.exit(0 if hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest()==sys.argv[2].lower() else 1)
 PY
  then rm -rf "$tmp"; err "$(L '下载或 SHA256 验证失败' 'Download or SHA256 verification failed')"; return 1; fi
- mkdir -p "$BASE/manager-backups"
+ if [[ -L $BASE/manager-backups ]] || ! mkdir -p "$BASE/manager-backups";then rm -rf "$tmp";return 1;fi
  snapshot="$BASE/manager-backups/$(date +%Y%m%d-%H%M%S)-$RANDOM"
  rc=0; manager_update_apply "$tmp/candidate" "$version" "$snapshot" || rc=$?
  rm -rf "$tmp"; return "$rc"

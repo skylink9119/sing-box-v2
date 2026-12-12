@@ -20,7 +20,9 @@
 
 ---
 
-# SKYBYTE Manager V2.11.0: modular source architecture
+# SKYBYTE Manager v3.0.0
+
+**v3.0.0** verifies the first download, checks service recovery after an update, and separates manager removal from service removal. Existing paths, shortcuts and ownership markers are unchanged.
 
 **v2.11.0:** Fix managed port conflict checks and recovery, improve subscription caching and account metering, and harden service configuration and IPv6 network checks.
 
@@ -118,13 +120,13 @@ Requires root, Ubuntu/Debian and systemd. Log in as root and paste this single c
 
 <!-- SKYBYTE_INSTALL_COMMAND_START -->
 ```bash
-(if ! command -v curl >/dev/null; then apt-get update && apt-get install -y curl ca-certificates; fi && s=$(curl -q -fsSL --max-time 60 https://sky9119.cc/sb.sh) && [ -n "$s" ] && bash -c "$s")
+(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.0.0/bootstrap.sh' -o "$f"; printf '%s  %s\n' '7fa3b6e799d5767d5373c8a2e788fd9d9396c2dcec19d8308cc6dad6c9b5e9b2' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
 ```
 <!-- SKYBYTE_INSTALL_COMMAND_END -->
 
 [`bootstrap.sh`](bootstrap.sh) handles detailed system checks, error messages and temporary-file cleanup. Installation or download failure stops execution, while input remains available for the language prompt and menus. Working APT repositories are required when curl is missing.
 
-Until the development branch is merged, that command installs the main version. To test this branch, clone the repository, switch to the branch and run `bash ./singbox-v2.sh` as root. Review downloaded scripts before execution.
+The command targets the exact v3.0.0 GitHub release and checks the SHA-256 digest of its bootstrap before running it. It becomes usable once the release assets are published. Obtain it from a trusted copy of this README. To review an unpublished build, check out the source and run `python3 scripts/build.py --check`.
 
 The entry point updates only identifiable SKYBYTE Manager files and preserves the current copy on download/validation failure. The installation directory, target script and operation lock must not be symlinks. Retry after any active management operation completes.
 
@@ -161,7 +163,7 @@ The standalone preflight menu has been removed. New installations automatically 
 
 Failures stop core download and new node generation. Installing dependencies can still change system packages; failed automatic checks stop subsequent node deployment. Add Reality to existing HY2 through **b → 9 → 4**, with port/target checks before applying. These checks do not prove public inbound, provider/NAT/CDN or client connectivity.
 
-**https://sky9119.cc/sb.sh** redirects through Cloudflare HTTPS to the latest stable GitHub bootstrap asset. Download services can see source IP/request metadata. The command still installs missing curl and rejects failed or empty downloads.
+The legacy short URL follows the newest release. The command above instead fixes the version and hash. Download services can see the request IP and metadata. If verification fails, stop and obtain a fresh command from a trusted release.
 
 ## View node parameters
 
@@ -230,7 +232,9 @@ New backups use separate `config/`, `state.json` and `sing-box.bin` paths, inclu
 
 ## Validation
 
-Menu **g → 3** requires case-insensitive `y` confirmation and first backs up configuration, certificates and the binary. Backup failure cancels removal. It stops automatic updates, managed hopping and sing-box, then removes owned units, the binary, node configuration, generated certificates/exports and identifiable manager executable copies. Changed unit ownership/start paths or symlinked key files cause refusal. Successful uninstall exits the menu.
+Under **g → 3**, select **1** to remove recognized manager copies and the shortcut, **2** to remove managed services and their configuration, or **3** for both. Confirm with `y`. The first option also works before node installation. It stops if a local systemd unit references the manager. Service removal keeps private backups. A failure triggers recovery of deleted files and previously recorded service states. An incomplete recovery leaves the private journal under `/etc/singbox-v2/.uninstall.*`. Review external client state and host rules separately. A power cut or forced kill may require manual recovery.
+
+Use **f → 7 → 7** to preview and set the number of successful manager update snapshots to retain (default 10, range 1–1000). Rotation excludes unmarked legacy copies, failed updates, modified snapshots and configuration backups. **f → 7 → 1** lists backup kind, timestamp, size and version. **f → 3** shows affected sections without printing secrets. The initial Debian 11 source conversion keeps originals and restores changed source files on conversion, index refresh or package command failure. Installed packages are not reverted.
 
 Backups, external certificates, unknown user files, reports, UFW allow rules, BBR/FQ settings and system packages such as vnStat remain. It does not reset the firewall or delete unrelated nftables tables. Backups contain private keys; protect permissions and disk space. To restore after uninstall, deploy again and restore the retained backup through menu f → 3.
 

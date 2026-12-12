@@ -48,7 +48,7 @@ PY_SUB_BACKUP
  fi
  if [[ -d $BASE/haproxy ]];then haproxy_engine backup "$path/haproxy" >/dev/null || return 1;fi
  if [[ -f $BASE/xhttp/state.json ]];then xhttp_command backup "$path/xhttp.tar.gz" || return 1;fi
- backup_engine manifest "$path" || return 1
+ backup_engine manifest "$path" "$MANAGER_VERSION" "${1:-automatic}" || return 1
  chmod -R go-rwx "$path" || return 1;rm -f -- "$path/.incomplete" || return 1;completed=true; printf '%s\n' "$path"
 )
 restore() (
@@ -59,11 +59,12 @@ restore() (
  prompt_read "$(L '完整备份路径：' 'Full backup directory path: ')" path || return
  path=$(realpath "$path") || return 1
  [[ $path == "$(realpath "$BACKUP")/"* && -f $path/config/config.json && -f $path/sing-box.bin && -f $path/state.json ]] || { err "$(L '备份路径错误' 'Invalid backup path')"; return 1; }
- confirm "$(L '恢复配置并重启？' 'Restore configuration and restart?')" || return 0
  configuration_guard && argo_guard && hop_guard || return 1
  users_guard || return 1
  backup_engine preflight "$path" || return 1
  haproxy_engine check_configs "$path" || return 1
+ backup_engine summary "$path" || return 1
+ confirm "$(L '恢复配置并重启？' 'Restore configuration and restart?')" || return 0
  snap=$(backup) || return 1
  restore_stage=$(mktemp -d "$BASE/restore.XXXXXX") || return 1
  backup_engine restore_plan "$path" "$restore_stage" || return 1

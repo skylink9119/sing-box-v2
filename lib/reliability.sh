@@ -70,7 +70,6 @@ backup_engine(){
 PY_BACKUP
 }
 backup_tools(){
- check_owned || return 1
  local choice path output keep pass tmp
  # --menu renders only; a numeric argument executes one selected operation.
  if [[ $# == 0 || $1 == --menu ]]; then
@@ -79,21 +78,31 @@ backup_tools(){
 3. 恢复预检
 4. 加密导出
 5. 导入加密备份
-6. 保留数量 / 清理
+6. 配置备份保留数量 / 清理
+7. 管理脚本历史版本保留数量
 0. 返回' '1. List
 2. Create
 3. Restore preflight
 4. Encrypted export
 5. Import encrypted backup
-6. Retention cleanup
+6. Configuration backup retention
+7. Manager update retention
 0. Back'
  [[ ${1:-} != --menu ]] || return 0
  prompt_read '> ' choice || return 0
  else
   choice=$1
  fi
+ case $choice in 0|1|7) ;; *) check_owned || return 1;; esac
  case $choice in
-  1) backup_engine list;; 2) backup;;
+  1) backup_engine list;; 2) backup manual;;
+  7)
+   prompt_read "$(L '保留最近几次成功升级前的脚本备份 [10]：' 'Successful update snapshots to keep [10]: ')" keep || return 0
+   keep=${keep:-10}
+   manager_history preview "$keep" || return 1
+   confirm "$(L '保存此设置并清理列出的脚本备份？' 'Save retention and prune listed manager backups?')" || return 0
+   manager_history set "$keep" || return 1
+   ok "$(L '已设置脚本备份保留数量：' 'Manager backup retention: ')$keep";;
   3) prompt_read "$(L '备份目录：' 'Backup directory: ')" path || return 0;backup_engine preflight "$path";;
   4)
    prompt_read "$(L '备份目录：' 'Backup directory: ')" path || return 0

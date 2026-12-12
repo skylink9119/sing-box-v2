@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
+# APT traps and helpers share dynamic locals inside a single transaction subshell.
+# shellcheck disable=SC2030,SC2031
 set -Eeuo pipefail
 umask 077
 if [[ -t 2 && -z ${NO_COLOR:-} ]]; then RED=$'\033[1;31m'; RESET=$'\033[0m'; else RED=''; RESET=''; fi
 err(){ printf '%s%s%s\n' "$RED" "$*" "$RESET" >&2; }
-RELEASE_VERSION=2.11.0
-MANAGER_SHA256=de4c4c0cafd0107eac6feb0918087faa6073ec9c9458c351b548731fc989731c
+RELEASE_VERSION=3.0.0
+MANAGER_SHA256=efb2ed83175e19fd009b5050e949158bb9b52d682248989fa03ed478fff57f75
 RELEASE_URL=https://github.com/skylink9119/sing-box-v2/releases/download/v$RELEASE_VERSION
 URL=$RELEASE_URL/singbox-v2.sh
 MANAGER_DIR=/usr/local/lib/singbox-v2
@@ -68,8 +70,46 @@ apt_archive_filter(){
  END {if(!changed)exit 10}
  ' "$file"
 }
-apt_prepare_archive() (
- local id version file format temp result backup_dir='' relative
+apt_prepare_archive(){ apt_transaction prepare; }
+apt_refresh(){ apt_transaction refresh; }
+apt_install(){ apt_transaction install "$@"; }
+
+# A source conversion commits only after the requested operation succeeds.
+apt_transaction() (
+ local action=$1 backup_dir='' temp='' committed=false
+ local -a originals=() saved=()
+ shift
+ trap apt_finish EXIT
+ trap 'exit 130' INT
+ trap 'exit 143' TERM
+ trap 'exit 129' HUP
+ if [[ $action != install || ${SKYBYTE_APT_REFRESHED:-0} != 1 ]];then
+  apt_edit_sources || return 1
+  if [[ $action != prepare ]];then apt_update_index || return 1;fi
+ fi
+ if [[ $action == install ]];then apt_install_packages "$@" || return $?;fi
+ committed=true
+)
+apt_finish(){
+ local rc=$? i file tmp failed=false
+ [[ -z $temp ]] || rm -f -- "$temp"
+ if [[ $committed != true && -n $backup_dir ]];then
+  for ((i=${#originals[@]}-1;i>=0;i--));do
+   file=${originals[i]}
+   if [[ ! -L $file && ! -L ${file%/*} ]] && tmp=$(mktemp "$file.rollback.XXXXXX");then
+    if cp -p -- "${saved[i]}" "$tmp" && mv -f -- "$tmp" "$file";then continue;fi
+    rm -f -- "$tmp"
+   fi
+   failed=true
+   err "$(L '源文件恢复失败：' 'Could not restore source: ')$file"
+  done
+  if [[ $failed == true ]];then err "$(L '请从备份手动恢复：' 'Manual recovery required: ')$backup_dir"
+  else warn "$(L '本次 APT 源修改已撤销，备份：' 'APT source changes reverted. Backup: ')$backup_dir";fi
+ fi
+ return "$rc"
+}
+apt_edit_sources(){
+ local id version file format result relative
  id=$(awk -F= '$1=="ID" {gsub(/"/,"",$2);print $2}' "$OS_RELEASE") || return 1
  version=$(awk -F= '$1=="VERSION_ID" {gsub(/"/,"",$2);print $2}' "$OS_RELEASE") || return 1
  [[ $id == debian && $version == 11 ]] || return 0
@@ -90,35 +130,36 @@ apt_prepare_archive() (
   if [[ $result == 10 ]];then rm -f -- "$temp";continue;fi
   if [[ $result != 0 ]];then rm -f -- "$temp";return "$result";fi
   if [[ -z $backup_dir ]];then
+   warn "$(L '将备份并转换 Debian 11 官方软件源，失败时恢复原文件。' 'Backing up and converting Debian 11 sources. Changes will be reverted on failure.')"
    backup_dir=$(mktemp -d "$APT_ROOT/skybyte-source-backup.XXXXXX") || { rm -f -- "$temp";return 1; }
    chmod 700 "$backup_dir" || return 1
   fi
   if [[ $file == "$APT_ROOT/sources.list" ]];then relative=sources.list;else relative="parts/${file##*/}";fi
   if ! mkdir -p "$backup_dir/$(dirname "$relative")" || ! cp -p -- "$file" "$backup_dir/$relative";then rm -f -- "$temp";return 1;fi
+  originals+=("$file")
+  saved+=("$backup_dir/$relative")
   if ! mv -f -- "$temp" "$file";then rm -f -- "$temp";return 1;fi
  done
  if [[ -n $backup_dir ]];then
   warn "$(L 'Debian 11 官方源已迁至归档；原文件已备份：' 'Official Debian 11 sources moved to archive; originals backed up: ')$backup_dir"
   warn "$(L '归档不提供新的官方安全更新；请规划升级系统。' 'The archive supplies no new official security updates; plan an OS upgrade.')"
  fi
-)
-apt_refresh(){
- apt_prepare_archive || return 1
+}
+apt_update_index(){
  if ! apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=2 --allow-releaseinfo-change-suite update;then
   err "$(L '软件源索引更新失败，已停止安装；请检查上面的 DNS、签名或源地址错误。' 'Repository index refresh failed; installation stopped. Check DNS, signatures and source URLs above.')"
   return 1
  fi
 }
-apt_install() (
+apt_install_packages() (
  local log status
- if [[ ${SKYBYTE_APT_REFRESHED:-0} != 1 ]];then apt_refresh || return 1;fi
  log=$(mktemp "${TMPDIR:-/tmp}/skybyte-apt.XXXXXX") || return 1
  trap 'rm -f -- "$log"' EXIT
  if DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" > "$log" 2>&1;then cat "$log";return 0;else status=$?;fi
  cat "$log"
  if grep -Eq '404[[:space:]]|Failed to fetch' "$log";then
   warn "$(L '安装包下载失败，刷新索引并重试一次。' 'Package download failed; refreshing indexes and retrying once.')"
-  apt_refresh || return 1
+  apt_update_index || return 1
   # Some archive CDN edges cache an earlier 404 even while the package exists.
   DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" -o Acquire::http::No-Cache=true -o Acquire::https::No-Cache=true || return 1
  else return "$status";fi

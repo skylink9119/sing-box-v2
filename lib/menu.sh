@@ -87,7 +87,7 @@ sub_menu(){
   6)
    say ' 1. 切换语言' ' 1. Change language'
    say ' 2. 法律与隐私声明' ' 2. Legal and privacy notice'
-   say ' 3. 卸载 SKYBYTE Manager / sing-box' ' 3. Uninstall SKYBYTE Manager / sing-box'
+   say ' 3. 分项卸载脚本或服务' ' 3. Remove manager, services or both'
    say ' 4. 使用说明' ' 4. Usage guide'
    ;;
  esac
@@ -166,8 +166,8 @@ dispatch_action(){
  rescue) rescue_menu "$@";;
  debian_security_update) debian_security_update;;
  manager_update) manager_update;; certificate) certificate_menu "$@";; resources) report_output resource_info;;
- update) core_versions "$@";; settings) node_settings "$@";; online) online_menu "$@";; acme) acme_menu "$@";; backup_tools) backup_tools "$@";; help) usage_help;; backup) backup;; restore) restore;;
- language) select_language && startup_info;; notice) notice;; uninstall) uninstall_manager;;
+ update) core_versions "$@";; settings) node_settings "$@";; online) online_menu "$@";; acme) acme_menu "$@";; backup_tools) backup_tools "$@";; help) usage_help;; backup) backup manual;; restore) restore;;
+ language) select_language && startup_info;; notice) notice;; uninstall) uninstall_select;;
  esac
 }
 run_menu_action(){

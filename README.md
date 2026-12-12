@@ -20,7 +20,9 @@
 
 ---
 
-# SKYBYTE Manager V2.11.0：模块化维护结构
+# SKYBYTE Manager v3.0.0
+
+**v3.0.0** 增加首次下载校验、更新失败后的服务复查和分项卸载。旧版的配置路径、快捷命令和文件归属标记保持不变。
 
 **v2.11.0：** 修复托管端口冲突检查与异常恢复，优化订阅缓存和用户计量，增强服务运行配置与 IPv6 网络检查。
 
@@ -118,13 +120,13 @@ bash singbox-v2.sh --check-port VPS_IP_OR_DOMAIN 443
 
 <!-- SKYBYTE_INSTALL_COMMAND_START -->
 ```bash
-(if ! command -v curl >/dev/null; then apt-get update && apt-get install -y curl ca-certificates; fi && s=$(curl -q -fsSL --max-time 60 https://sky9119.cc/sb.sh) && [ -n "$s" ] && bash -c "$s")
+(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.0.0/bootstrap.sh' -o "$f"; printf '%s  %s\n' '7fa3b6e799d5767d5373c8a2e788fd9d9396c2dcec19d8308cc6dad6c9b5e9b2' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
 ```
 <!-- SKYBYTE_INSTALL_COMMAND_END -->
 
 详细的系统检查、错误提示和临时文件清理由 [`bootstrap.sh`](bootstrap.sh) 处理。安装或下载失败会停止，并保留后续语言选择和菜单输入。缺少 `curl` 时，需要可用的 APT 软件源。
 
-开发分支未合并时，上述命令仍安装 main 版本。测试当前分支可先克隆仓库并切换到对应分支，再以 root 账号运行 `bash ./singbox-v2.sh`。建议先审阅下载的脚本。
+上述命令固定下载 v3.0.0 的引导文件，先核对 SHA-256，再运行。对应版本的 GitHub Release 资产发布后才能使用。请从可信来源复制完整命令。发布前可以在源码目录运行 `python3 scripts/build.py --check` 检查构建。
 
 一键入口只更新可识别的 SKYBYTE Manager 脚本，下载/语法检查失败保留原副本；安装目录、目标脚本和操作锁不能为软链接。已有管理任务执行中时，请等待任务完成后重试。
 
@@ -161,7 +163,7 @@ vnStat 显示 **VPS 网卡总流量**，不能当作 Reality/HY2 各自流量；
 
 失败项阻止下载核心与生成新节点。依赖软件安装仍可能修改系统软件包；自动检查失败时停止后续节点部署。已有 HY2 请通过 **b → 9 → 4** 追加 Reality，追加前也会检测端口和目标。只检测 VPS 本机及其出站，不能确认公网入站、云安全组、NAT/CDN 或客户端连通。
 
-短入口 **https://sky9119.cc/sb.sh** 通过 Cloudflare HTTPS 跳转到最新正式 GitHub Release 的 bootstrap.sh；下载服务可看到来源 IP 与请求元数据。安装命令仍自动补装缺少的 curl，下载失败或内容为空时不执行。
+旧短链接指向最新发布版。上方命令固定版本和文件摘要。下载服务可以看到请求 IP 和元数据。若校验失败，请停止安装，从可信的版本页获取完整命令。
 
 ## 查看节点参数
 
@@ -230,7 +232,9 @@ HY2 跳跃默认关闭，入口 **d → 5**，可选择 nftables（默认）或 
 
 ## 测试与范围
 
-菜单 **g → 3** 卸载前要求输入 `y`（不区分大小写），自动备份配置、证书和二进制，备份失败则取消。停止自动更新、托管跳跃及 sing-box 服务，再删除对应服务文件、托管二进制、节点配置、生成证书与订阅文件，以及可识别的管理脚本副本。服务标记或启动路径被修改、关键文件为符号链接时拒绝卸载。卸载成功后退出菜单。
+进入 **g → 3** 后，选 **1** 仅移除本工具的管理脚本和快捷入口，选 **2** 仅卸载托管服务及配置，选 **3** 同时移除两者。核对范围后输入 `y`。尚未部署节点时也可选 1。本地 systemd 单元引用管理脚本时，会提示依赖并取消仅卸载脚本的操作。卸载服务前先备份，保留私密备份。失败时尝试恢复已删除的文件和原有服务状态。回滚不完整时会保留私密目录 `/etc/singbox-v2/.uninstall.*`。外部客户端和主机规则需另行复核，断电或强制终止可能需要手工恢复。
+
+通过 **f → 7 → 7** 预览并设置成功更新后的脚本备份保留数量，默认 10 份，范围 1–1000。自动清理会跳过没有标记的历史目录、失败更新、文件有变化的备份及配置备份。**f → 7 → 1** 显示来源、时间、大小与版本。**f → 3** 在确认前显示配置差异摘要，隐藏具体凭据。Debian 11 软件源转换、索引刷新或同一次软件包安装失败时会尝试恢复原始源文件，已安装的软件包不自动撤销。
 
 保留备份、外部证书、未知用户文件、报告、UFW 放行规则、BBR/FQ 设置及 vnStat 等系统软件；不会重置防火墙或删除其他 nftables 表。备份仍包含私钥，请保护其权限和磁盘空间。需要恢复时先重新部署，再从菜单 f → 3 恢复保留的备份。
 

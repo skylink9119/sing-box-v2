@@ -80,6 +80,8 @@ def main():
                 parser.exit(1, filename+' is stale; run python3 scripts/build.py\n')
         else:
             target.write_text(result)
+    digest = hashlib.sha256((ROOT/'bootstrap.sh').read_bytes()).hexdigest()
+    quickstart = quickstart.replace('@MANAGER_VERSION@', version).replace('@BOOTSTRAP_SHA256@', digest)
     start='<!-- SKYBYTE_INSTALL_COMMAND_START -->'
     end='<!-- SKYBYTE_INSTALL_COMMAND_END -->'
     command=start+'\n```bash\n'+quickstart+'```\n'+end
