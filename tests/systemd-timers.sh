@@ -24,7 +24,7 @@ scheduled_core_owned(){ :; }\
 latest(){ return 1; }\
 apply_update(){ return 1; }' singbox-v2.sh > "$MANAGER_LIB"
 grep -q 'echo 99.0.0' "$MANAGER_LIB"
-SCRIPT_PATH=$MANAGER_LIB
+source "$MANAGER_LIB"
 schedule_set manager-check "*-*-* $(date -d '+80 seconds' '+%H:%M'):00"
 schedule_set core-update "Mon *-*-* $(date -d '+2 hours' '+%H:%M'):00"
 systemd-analyze verify "$SYSTEMD_DIR"/skybyte-{manager-check,core-update}.{timer,service}
