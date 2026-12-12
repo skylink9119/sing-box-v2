@@ -4174,7 +4174,8 @@ NoNewPrivileges=true
 TimeoutStartSec=20min
 UNIT
  if [[ $task == manager-check ]];then
-  printf 'ProtectSystem=strict\nReadWritePaths=%s\n' "$BASE"
+  # /run is volatile. The first check after boot must create the shared lock.
+  printf 'ProtectSystem=strict\nReadWritePaths=%s /run\n' "$BASE"
  fi
 }
 schedule_timer(){
