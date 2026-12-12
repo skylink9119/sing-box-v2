@@ -5,9 +5,10 @@ manager_latest(){
  python3 - "$target" <<'PY'
 import json,re,sys
 r=json.load(open(sys.argv[1]));tag=r['tag_name']
-assert not r.get('draft') and not r.get('prerelease') and re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+',tag)
+if r.get('draft') is not False or r.get('prerelease') is not False or not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+',tag):
+ raise SystemExit('Invalid stable manager release')
 a=next(a for a in r['assets'] if a['name']=='singbox-v2.sh')
-assert re.fullmatch(r'sha256:[a-fA-F0-9]{64}',a.get('digest',''))
+if not re.fullmatch(r'sha256:[a-fA-F0-9]{64}',a.get('digest','')):raise SystemExit('Invalid manager digest')
 print(tag[1:])
 PY
 }

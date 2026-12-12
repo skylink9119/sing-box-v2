@@ -76,15 +76,28 @@ uninstall_manager() (
  need_root || return 1
  local mode=${1:-full} phase=prepare armed=false done=false external=false journal='' snap=''
  local file name active enabled managed_certs='' main=false extra=false
+ local task
+ local -a schedules=(core-update)
  local -a paths=() units=() artifacts=(state.json language.conf hop.nft hop-iptables.sh core-version.json warp-rules.json warp-rules.previous.json nodes.txt subscription-base64.txt v2rayn-nodes.txt v2rayn-subscription.txt shadowrocket-nodes.txt shadowrocket-subscription.txt shadowrocket-native-nodes.txt shadowrocket-native-subscription.txt sing-box-client.json sing-box-client-ipv6.json clash-verge.yaml outbounds.json mihomo-proxies.yaml subscription-notes.txt hy2-client-ca.pem hy2-client-ca.cer hy2-client-ca.mobileconfig)
  case $mode in manager|services|full) ;; *) return 2;; esac
  if [[ $mode != services ]];then
   paths+=("$MANAGER_BIN" "$MANAGER_LIB" "$MANAGER_SHORTCUT")
+  schedules+=(manager-check)
  fi
+ for task in "${schedules[@]}";do
+  schedule_owned "$task" || return 1
+  if [[ -f $SYSTEMD_DIR/skybyte-$task.timer ]];then
+   say "将关闭定时任务：$task" "Remove schedule: $task"
+   units+=("skybyte-$task.timer")
+   paths+=("$SYSTEMD_DIR/skybyte-$task.service")
+  fi
+  paths+=("$BASE/skybyte-$task.status")
+ done
  if [[ $mode == manager || ( ! -f $META && ! -f $BASE/xhttp/state.json ) ]];then
   if [[ $mode == services ]];then err "$(L '未发现托管服务' 'No managed services found')";return 1;fi
   for file in "$SYSTEMD_DIR"/*.service "$SYSTEMD_DIR"/*.timer "$SYSTEMD_DIR"/*.service.d/*.conf;do
    [[ -f $file ]] || continue
+   case $file in "$SYSTEMD_DIR/skybyte-core-update.service"|"$SYSTEMD_DIR/skybyte-manager-check.service") continue;; esac
    if grep -Fq -e "$MANAGER_BIN" -e "$MANAGER_LIB" -e "$MANAGER_SHORTCUT" "$file";then
     err "$(L '以下服务依赖管理脚本，已取消：' 'Manager required by: ')${file##*/}"
     return 1
@@ -137,6 +150,12 @@ uninstall_manager() (
  done
  removal_files capture "${paths[@]}" || return 1
  armed=true
+ for task in "${schedules[@]}";do
+  if [[ -f $SYSTEMD_DIR/skybyte-$task.timer ]];then
+   removal_step "$task" schedule_set "$task" off || return 1
+  fi
+  rm -f -- "$BASE/skybyte-$task.status" || return 1
+ done
  if [[ $main == true ]];then
   removal_step users-stop users_stop || return 1
   if [[ -f $BASE/users.json ]];then

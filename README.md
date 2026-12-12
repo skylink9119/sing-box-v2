@@ -20,7 +20,18 @@
 
 ---
 
-# SKYBYTE Manager v3.0.0
+# SKYBYTE Manager v3.1.0
+
+**v3.1.0** 新增两个独立的 systemd 定时任务，默认均关闭。
+
+| 入口 | 功能 | 设置时的默认时间 |
+| --- | --- | --- |
+| **f → 9** | 检查管理脚本正式版，打开 `sb` 时提示新版。仍需通过 **f → 4** 手动安装。 | 09:00 |
+| **f → 10** | 自动更新本工具托管的 sing-box 内核，仅限同一主版本的新版稳定版。Linux 系统内核和 Xray 保持不变。 | 04:00 |
+
+选择 **1** 立即检查（不安装）、**2** 每天、**3** 每周一，或 **4** 关闭。按服务器本地时间填写 HH:MM，核对后输入 `y` 确认。菜单显示下次执行时间和上次结果（UTC）。更新内核会重启相关服务，可能短暂断线，建议选择低峰时段。
+
+脚本检查允许开机后补跑。内核更新错过时间不补跑，主服务未运行或有其他管理任务占用锁时跳过。升级前核对版本、SHA-256 和托管配置，并创建备份。跨主版本请通过 **f → 1** 手动确认。重启失败会尝试恢复原内核并重启相关服务，恢复不完整时请查看服务日志。仅卸载托管服务会移除内核定时任务，移除管理脚本则同时移除两项任务。
 
 **v3.0.0** 增加首次下载校验、更新失败后的服务复查和分项卸载。旧版的配置路径、快捷命令和文件归属标记保持不变。
 
@@ -120,13 +131,13 @@ bash singbox-v2.sh --check-port VPS_IP_OR_DOMAIN 443
 
 <!-- SKYBYTE_INSTALL_COMMAND_START -->
 ```bash
-(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.0.0/bootstrap.sh' -o "$f"; printf '%s  %s\n' '7fa3b6e799d5767d5373c8a2e788fd9d9396c2dcec19d8308cc6dad6c9b5e9b2' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
+(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.1.0/bootstrap.sh' -o "$f"; printf '%s  %s\n' 'd060d569e1cf18404de34bc840fa8078e781e9515bdf2209a2c13629c54dffb7' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
 ```
 <!-- SKYBYTE_INSTALL_COMMAND_END -->
 
 详细的系统检查、错误提示和临时文件清理由 [`bootstrap.sh`](bootstrap.sh) 处理。安装或下载失败会停止，并保留后续语言选择和菜单输入。缺少 `curl` 时，需要可用的 APT 软件源。
 
-上述命令固定下载 v3.0.0 的引导文件，先核对 SHA-256，再运行。对应版本的 GitHub Release 资产发布后才能使用。请从可信来源复制完整命令。发布前可以在源码目录运行 `python3 scripts/build.py --check` 检查构建。
+上述命令固定下载 v3.1.0 的引导文件，先核对 SHA-256，再运行。对应版本的 GitHub Release 资产发布后才能使用。请从可信来源复制完整命令。发布前可以在源码目录运行 `python3 scripts/build.py --check` 检查构建。
 
 一键入口只更新可识别的 SKYBYTE Manager 脚本，下载/语法检查失败保留原副本；安装目录、目标脚本和操作锁不能为软链接。已有管理任务执行中时，请等待任务完成后重试。
 
@@ -147,7 +158,7 @@ bash singbox-v2.sh --check-port VPS_IP_OR_DOMAIN 443
 | c | 用户与配额 | 人数 / 用量 / 额度 / 有效期 / 故障诊断 / 资源 |
 | d | 服务器与网络 | 初始化 / UFW / 防火墙 / BBR / 跳跃 / 流量 / 资源 / 流媒体 / WARP / sing-box 中转 / HAProxy TCP 透传 / Reality 握手检测 |
 | e | 运行状态与日志 | 服务控制 / 日志 / Argo 状态 |
-| f | 更新与备份 | 内核版本 / 备份 / 恢复 / 管理脚本更新 / 证书管理 / ACME / 加密备份 |
+| f | 更新与备份 | 内核版本 / 备份 / 恢复 / 管理脚本更新 / 证书管理 / ACME / 加密备份 / 定时检查与内核更新 |
 | g | 脚本设置与卸载 | 语言 / 隐私声明 / 卸载 / 使用说明 |
 | q | 退出 | |
 
@@ -226,7 +237,7 @@ iPhone 可安装导出的 `hy2-client-ca.mobileconfig`，再进入 **设置 → 
 
 HY2 跳跃默认关闭，入口 **d → 5**，可选择 nftables（默认）或 iptables。默认范围 `20000–40000`，允许 1024–65535 内最多 20001 个端口，IPv4 UDP 转发到实际 HY2 监听端口。仅使用 `ip singbox_v2_hop` 专属表或 `SKYBYTE_HY2_HOP` 专属 NAT 链，遇到现有同名规则或用户 HY2 端口冲突时拒绝覆盖。规则通过 systemd 持久化，并放行已启用的 UFW。sing-box/Mihomo 导出包含跳跃范围与 30 秒间隔，普通 URI 保留基本端口；云防火墙仍需放行范围。关闭后不擅自删除可能被其他应用使用的 UFW 规则，必要时人工清理。跳跃不能保证绕过限速或 UDP 阻断；大范围端口也需服务商允许。
 
-更新先备份，再下载并检查候选二进制，配置检查通过后替换、重启并检查服务状态；启动失败恢复旧二进制。手动更新需要确认。每周自动更新选项已移除；新版启动会备份并停用归属本工具的旧更新单元，被修改或不属于本工具的单元保留。服务状态不等于端到端可达。
+更新会先下载并检查候选二进制，配置检查和备份通过后再替换、重启并检查服务状态；启动失败恢复旧二进制。手动更新需要确认。新版启动会备份并停用归属本工具的旧更新单元，被修改或不属于本工具的单元保留。服务状态不等于端到端可达。
 
 新备份使用 `config/`、`state.json`、`sing-box.bin` 独立路径，包含已有外部证书/私钥的快照。恢复前备份当前配置，并在私密事务目录保存原文件及权限；配置、证书与二进制逐文件原子写入。任一阶段失败时回滚并恢复原服务启停/自启状态；若回滚未能全部完成，明确报告并保留事务目录和备份供人工恢复。只恢复托管配置与证书，不覆盖配置目录里的无关文件；成功后刷新客户端导出并关闭托管跳跃，需要时重新开启。不会替换其他 nftables 表。旧版目录/二进制同名备份格式不能直接恢复。备份不自动删除，请保护磁盘空间和私钥。
 
@@ -399,7 +410,7 @@ HY2 支持上下行 Mbps、`ignore_client_bandwidth` 与 Salamander 混淆，服
 
 ## 版本、备份与规则维护（V2.5）
 
-**f → 1** 可选本脚本已验证的内核版本 1.14.3（选择安装可能降级）、最新稳定版或指定版本/降级。只下载并校验官方稳定发布，所有管理员、用户、Argo和原生WARP配置必须通过候选内核检查；不自动重写配置。更新失败恢复旧内核。每周自动更新保持移除。
+**f → 1** 可选本脚本已验证的内核版本 1.14.4（选择安装可能降级）、最新稳定版或指定版本/降级。只下载并校验官方稳定发布，所有管理员、用户、Argo和原生WARP配置必须通过候选内核检查；不自动重写配置。更新失败恢复旧内核。定时更新可在 **f → 10** 设置。
 
 **f → 7** 提供备份列表、新建、恢复预检、GnuPG AES256口令加密导出/导入和明确确认后的保留数量清理。新备份包含SHA256清单，恢复前检查完整性及当前受信任内核的配置兼容性；预检不会执行导入包里的二进制。只导入自己创建、可信传输的备份。加密口令隐藏输入，通过文件描述符交给GnuPG，不放入命令参数；忘记口令无法解密。
 

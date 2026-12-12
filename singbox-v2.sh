@@ -8,7 +8,7 @@
 set -Eeuo pipefail
 umask 077
 SCRIPT_PATH="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/$(basename -- "${BASH_SOURCE[0]}")"
-MANAGER_VERSION=3.0.0
+MANAGER_VERSION=3.1.0
 CORE_RECOMMENDED=1.14.4
 BASE=/etc/singbox-v2
 CONF=/etc/sing-box/config.json
@@ -553,12 +553,14 @@ download_binary(){
  tmp=$(mktemp -d) || return 1
  asset="sing-box-$version-linux-$arch.tar.gz"
  if ! curl -q -fsSL --connect-timeout 10 --proto '=https' --proto-redir '=https' --retry 2 --max-time 30 "https://api.github.com/repos/SagerNet/sing-box/releases/tags/v$version" -o "$tmp/release.json"; then rm -rf "$tmp"; return 1; fi
- sum=$(python3 - "$tmp/release.json" "$asset" <<'PY'
+ sum=$(python3 - "$tmp/release.json" "$asset" "$version" <<'PY'
 import json,sys
 with open(sys.argv[1]) as f: r=json.load(f)
-assert not r['draft'] and not r['prerelease']
+if r.get('draft') is not False or r.get('prerelease') is not False or r.get('tag_name')!='v'+sys.argv[3]:
+ raise SystemExit('Invalid stable release metadata')
 a=next(a for a in r['assets'] if a['name']==sys.argv[2])
-digest=a.get('digest') or ''; assert digest.startswith('sha256:')
+digest=a.get('digest') or ''
+if not digest.startswith('sha256:'):raise SystemExit('Missing SHA256')
 print(digest.split(':',1)[1])
 PY
  ) || { rm -rf "$tmp"; return 1; }
@@ -621,42 +623,97 @@ update(){
  confirm "$(L '更新会短暂中断连接，继续？' 'Update briefly interrupts connections. Continue?')" || return 0
  apply_update "$new"
 }
-managed_restart(){
- local argo_active=false tunnel_active=false users_active=false
- if [[ -f $BASE/warp-gateway.json ]] && systemctl is-active --quiet skybyte-warp-gateway.service; then systemctl restart skybyte-warp-gateway.service && systemctl is-active --quiet skybyte-warp-gateway.service || return 1; fi
- if [[ -f $SYSTEMD_DIR/skybyte-argo-node.service ]] && systemctl is-active --quiet skybyte-argo-node.service; then argo_active=true; fi
- if [[ -f $SYSTEMD_DIR/skybyte-argo-tunnel.service ]] && systemctl is-active --quiet skybyte-argo-tunnel.service; then tunnel_active=true; fi
- if [[ -f $BASE/users.json ]] && systemctl is-active --quiet skybyte-users.service; then users_guard || return 1; users_active=true; fi
- admin_restart || return 1
- if [[ $argo_active == true ]]; then
-  systemctl restart skybyte-argo-node.service && systemctl is-active --quiet skybyte-argo-node.service || return 1
-  if [[ $tunnel_active == true ]]; then systemctl restart skybyte-argo-tunnel.service || return 1; fi
- fi
- if [[ $users_active == true ]]; then systemctl restart skybyte-users.service || return 1; fi
+# Capture the services to restart only once, before changing the binary.
+# A failed restart must not exclude that unit from recovery.
+core_restart_group(){
+ local unit failed=false
+ for unit in "${core_units[@]}";do
+  if [[ $unit == sing-box.service ]];then
+   if [[ $origin == scheduled ]];then
+    if ! systemctl restart sing-box.service || ! service_healthy;then failed=true;fi
+   elif ! admin_restart;then failed=true;fi
+  elif ! systemctl restart "$unit" || ! systemctl is-active --quiet "$unit";then
+   failed=true
+  fi
+  if [[ $failed == true ]];then
+   err "$(L '服务未恢复：' 'Service did not recover: ')$unit"
+   if [[ $1 != rollback ]];then return 1;fi
+   failed=false
+   rc_recovery=1
+  fi
+ done
 }
-apply_update(){
- local new=$1 snap candidate
- candidate=$(mktemp "$BASE/sing-box.candidate.XXXXXX") || return 1
- snap=$(backup) || { rm -f "$candidate"; return 1; }
- download_binary "$new" "$candidate" || { rm -f "$candidate"; return 1; }
- if [[ -f $BASE/warp-gateway.json ]]; then "$candidate" check -c "$BASE/warp-gateway.json" || { rm -f "$candidate"; return 1; }; fi
- "$candidate" check -c "$CONF" || { rm -f "$candidate"; return 1; }
- if [[ -f $BASE/argo-server.json ]]; then "$candidate" check -c "$BASE/argo-server.json" || { rm -f "$candidate"; return 1; }; fi
- if [[ -f $BASE/users.json ]]; then if ! users_guard || ! users_engine validate "$candidate"; then rm -f "$candidate"; return 1; fi; fi
- if ! command install -m 755 "$candidate" "$BIN"; then rm -f "$candidate"; return 1; fi; rm -f "$candidate"
- if ! managed_restart; then
-  command install -m 755 "$snap/sing-box.bin" "$BIN"; warp_restore_snapshot "$snap" || :; admin_restart || :; argo_restore_snapshot "$snap" || :; users_restore_snapshot "$snap" || :
-  err "$(L '更新失败，已恢复原二进制' 'Update failed; original binary restored')"; return 1
+core_update_finish(){
+ local rc=$? rc_recovery=0
+ trap - EXIT
+ if [[ $switched == true && $complete != true ]];then
+  if mv -f -- "$stage/previous" "$BIN";then
+   core_restart_group rollback || rc_recovery=1
+  else rc_recovery=1;fi
+  if [[ $rc_recovery == 0 ]];then
+   err "$(L '更新失败，已恢复原内核和服务。' 'Update failed. Previous binary and services restored.')"
+  else
+   err "$(L '回滚不完整，请立即检查服务。备份：' 'Rollback incomplete. Check services now. Backup: ')$snap"
+  fi
+  rc=1
  fi
- python3 - "$BASE/core-version.json" "$new" "$CORE_RECOMMENDED" <<'PY_CORE_VERSION'
+ rm -rf -- "$stage"
+ return "$rc"
+}
+apply_update() (
+ local new=$1 origin=${2:-manual} snap='' stage candidate reported unit switched=false complete=false
+ local -a core_units=()
+ check_owned || return 1
+ [[ -f $BIN && ! -L $BASE/core-version.json ]] || return 1
+ stage=$(mktemp -d "${BIN%/*}/.skybyte-core.XXXXXX") || return 1
+ trap core_update_finish EXIT
+ trap 'exit 130' INT
+ trap 'exit 143' TERM
+ trap 'exit 129' HUP
+ candidate=$stage/candidate
+ download_binary "$new" "$candidate" || return 1
+ if [[ $origin == scheduled ]];then
+  reported=$("$candidate" version | awk 'NR==1{print $3}') || return 1
+  [[ $reported == "$new" ]] || { err 'Candidate version mismatch / 候选版本不符';return 1; }
+ fi
+ if [[ -f $BASE/warp-gateway.json ]];then "$candidate" check -c "$BASE/warp-gateway.json" || return 1;fi
+ "$candidate" check -c "$CONF" || return 1
+ if [[ -f $BASE/argo-server.json ]];then "$candidate" check -c "$BASE/argo-server.json" || return 1;fi
+ if [[ -f $BASE/users.json ]];then users_guard && users_engine validate "$candidate" || return 1;fi
+ snap=$(backup) || return 1
+ # Keep both sides of the rename on the binary's filesystem.
+ command install -m 755 "$snap/sing-box.bin" "$stage/previous" || return 1
+ cmp -s "$BIN" "$stage/previous" || return 1
+ if [[ $origin == scheduled ]];then
+  scheduled_core_owned || return 1
+  systemctl is-active --quiet sing-box.service || return 1
+ fi
+ if [[ -f $BASE/warp-gateway.json ]] && systemctl is-active --quiet skybyte-warp-gateway.service;then
+  core_units+=(skybyte-warp-gateway.service)
+ fi
+ core_units+=(sing-box.service)
+ for unit in skybyte-argo-node.service skybyte-argo-tunnel.service skybyte-users.service;do
+  if [[ -f $SYSTEMD_DIR/$unit ]] && systemctl is-active --quiet "$unit";then core_units+=("$unit");fi
+ done
+ chmod 755 "$candidate" || return 1
+ switched=true
+ mv -f -- "$candidate" "$BIN" || return 1
+ core_restart_group apply || return 1
+ python3 - "$BASE/core-version.json" "$new" "$CORE_RECOMMENDED" <<'PY_CORE_VERSION' || return 1
 import json,os,pathlib,sys,tempfile,time
-p=pathlib.Path(sys.argv[1]);assert not p.is_symlink()
+p=pathlib.Path(sys.argv[1])
+if p.is_symlink():raise SystemExit('Version metadata symlink')
 fd,tmp=tempfile.mkstemp(dir=p.parent)
-with os.fdopen(fd,'w') as f:json.dump({'owner':'SKYBYTE core version v1','version':sys.argv[2],'tested':sys.argv[3],'updated_at':int(time.time())},f)
-os.replace(tmp,p)
+try:
+ with os.fdopen(fd,'w') as f:json.dump({'owner':'SKYBYTE core version v1','version':sys.argv[2],'tested':sys.argv[3],'updated_at':int(time.time())},f)
+ os.replace(tmp,p)
+finally:
+ if os.path.exists(tmp):os.unlink(tmp)
 PY_CORE_VERSION
+ complete=true
+ if [[ $origin == manual ]];then rm -f -- "$BASE/skybyte-core-update.status" || :;fi
  ok "$(L '更新完成，请检查客户端连接' 'Updated; verify client connectivity')"
-}
+)
 service_healthy(){ sleep 2; systemctl is-active --quiet sing-box; }
 retire_auto_update(){
  local unit timer saved
@@ -674,7 +731,7 @@ retire_auto_update(){
  rm -f "$unit" "$timer";systemctl daemon-reload || return 1
  say "已停用旧每周更新，服务文件备份：$saved" "Legacy weekly updater retired; unit backups: $saved"
 }
-update_auto(){ warn "$(L '每周自动更新已移除，请使用手动更新' 'Weekly updates removed; use manual updates')"; }
+update_auto(){ warn "$(L '旧定时任务已停用。新任务请从 f → 10 设置。' 'Legacy task disabled. Configure the new schedule in f → 10.')"; }
 status(){
  systemctl --no-pager status sing-box 2>&1 | head -25 || :
  local protocol port
@@ -3348,15 +3405,28 @@ uninstall_manager() (
  need_root || return 1
  local mode=${1:-full} phase=prepare armed=false done=false external=false journal='' snap=''
  local file name active enabled managed_certs='' main=false extra=false
+ local task
+ local -a schedules=(core-update)
  local -a paths=() units=() artifacts=(state.json language.conf hop.nft hop-iptables.sh core-version.json warp-rules.json warp-rules.previous.json nodes.txt subscription-base64.txt v2rayn-nodes.txt v2rayn-subscription.txt shadowrocket-nodes.txt shadowrocket-subscription.txt shadowrocket-native-nodes.txt shadowrocket-native-subscription.txt sing-box-client.json sing-box-client-ipv6.json clash-verge.yaml outbounds.json mihomo-proxies.yaml subscription-notes.txt hy2-client-ca.pem hy2-client-ca.cer hy2-client-ca.mobileconfig)
  case $mode in manager|services|full) ;; *) return 2;; esac
  if [[ $mode != services ]];then
   paths+=("$MANAGER_BIN" "$MANAGER_LIB" "$MANAGER_SHORTCUT")
+  schedules+=(manager-check)
  fi
+ for task in "${schedules[@]}";do
+  schedule_owned "$task" || return 1
+  if [[ -f $SYSTEMD_DIR/skybyte-$task.timer ]];then
+   say "将关闭定时任务：$task" "Remove schedule: $task"
+   units+=("skybyte-$task.timer")
+   paths+=("$SYSTEMD_DIR/skybyte-$task.service")
+  fi
+  paths+=("$BASE/skybyte-$task.status")
+ done
  if [[ $mode == manager || ( ! -f $META && ! -f $BASE/xhttp/state.json ) ]];then
   if [[ $mode == services ]];then err "$(L '未发现托管服务' 'No managed services found')";return 1;fi
   for file in "$SYSTEMD_DIR"/*.service "$SYSTEMD_DIR"/*.timer "$SYSTEMD_DIR"/*.service.d/*.conf;do
    [[ -f $file ]] || continue
+   case $file in "$SYSTEMD_DIR/skybyte-core-update.service"|"$SYSTEMD_DIR/skybyte-manager-check.service") continue;; esac
    if grep -Fq -e "$MANAGER_BIN" -e "$MANAGER_LIB" -e "$MANAGER_SHORTCUT" "$file";then
     err "$(L '以下服务依赖管理脚本，已取消：' 'Manager required by: ')${file##*/}"
     return 1
@@ -3409,6 +3479,12 @@ uninstall_manager() (
  done
  removal_files capture "${paths[@]}" || return 1
  armed=true
+ for task in "${schedules[@]}";do
+  if [[ -f $SYSTEMD_DIR/skybyte-$task.timer ]];then
+   removal_step "$task" schedule_set "$task" off || return 1
+  fi
+  rm -f -- "$BASE/skybyte-$task.status" || return 1
+ done
  if [[ $main == true ]];then
   removal_step users-stop users_stop || return 1
   if [[ -f $BASE/users.json ]];then
@@ -3503,9 +3579,10 @@ manager_latest(){
  python3 - "$target" <<'PY'
 import json,re,sys
 r=json.load(open(sys.argv[1]));tag=r['tag_name']
-assert not r.get('draft') and not r.get('prerelease') and re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+',tag)
+if r.get('draft') is not False or r.get('prerelease') is not False or not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+',tag):
+ raise SystemExit('Invalid stable manager release')
 a=next(a for a in r['assets'] if a['name']=='singbox-v2.sh')
-assert re.fullmatch(r'sha256:[a-fA-F0-9]{64}',a.get('digest',''))
+if not re.fullmatch(r'sha256:[a-fA-F0-9]{64}',a.get('digest','')):raise SystemExit('Invalid manager digest')
 print(tag[1:])
 PY
 }
@@ -4079,6 +4156,272 @@ debian_security_update() (
  fi
 )
 
+# Separate opt-in timers. Neither uses the retired singbox-v2-update units.
+schedule_service(){
+ local task=$1
+ cat <<UNIT
+[Unit]
+Description=SKYBYTE scheduled $task v1
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash $MANAGER_LIB --scheduled-$task
+UMask=0077
+PrivateTmp=true
+NoNewPrivileges=true
+TimeoutStartSec=20min
+UNIT
+ if [[ $task == manager-check ]];then
+  printf 'ProtectSystem=strict\nReadWritePaths=%s\n' "$BASE"
+ fi
+}
+schedule_timer(){
+ local task=$1 calendar=$2 persistent=false
+ if [[ $task == manager-check ]];then persistent=true;fi
+ cat <<UNIT
+[Unit]
+Description=SKYBYTE scheduled $task timer v1
+
+[Timer]
+OnCalendar=$calendar
+Persistent=$persistent
+AccuracySec=1min
+Unit=skybyte-$task.service
+
+[Install]
+WantedBy=timers.target
+UNIT
+}
+schedule_guard(){
+ local task=$1 stem=$SYSTEMD_DIR/skybyte-$1 calendar suffix
+ case $task in manager-check|core-update) ;; *) return 1;; esac
+ for suffix in service timer;do
+  if [[ -L $stem.$suffix || -e $stem.$suffix.d || -L $stem.$suffix.d ]];then return 1;fi
+ done
+ [[ -e $stem.service || -e $stem.timer ]] || return 0
+ [[ -f $stem.timer && -f $stem.service ]] || return 1
+ calendar=$(sed -n 's/^OnCalendar=//p' "$stem.timer") || return 1
+ [[ $calendar =~ ^(Mon[[:space:]])?\*-\*-\*[[:space:]]([01][0-9]|2[0-3]):[0-5][0-9]:00$ ]] || return 1
+ schedule_service "$task" | cmp -s - "$stem.service" || return 1
+ schedule_timer "$task" "$calendar" | cmp -s - "$stem.timer"
+}
+schedule_owned(){
+ if ! schedule_guard "$1";then
+  err "$(L '定时单元不完整或已修改，保留原文件：' 'Incomplete or modified schedule, left unchanged: ')skybyte-$1"
+  return 1
+ fi
+}
+schedule_revert(){
+ local rc=$? suffix failed=false
+ trap - EXIT
+ if [[ $changed == true ]];then
+  systemctl disable --now "$unit.timer" >/dev/null 2>&1 || failed=true
+  for suffix in timer service;do
+   if [[ -f $stage/old.$suffix ]];then
+    mv -f -- "$stage/old.$suffix" "$stem.$suffix" || failed=true
+   else rm -f -- "$stem.$suffix" || failed=true;fi
+  done
+  systemctl daemon-reload || failed=true
+  if [[ $enabled == true ]];then systemctl enable "$unit.timer" || failed=true;fi
+  if [[ $active == true ]];then systemctl start "$unit.timer" || failed=true;fi
+ fi
+ if [[ $failed == true ]];then
+  err "$(L '请复核定时器状态，保留恢复目录：' 'Check timer state. Recovery folder: ')$stage"
+ else rm -rf -- "$stage";fi
+ return "$rc"
+}
+schedule_set() (
+ local task=$1 calendar=$2 unit=skybyte-$1 stem=$SYSTEMD_DIR/skybyte-$1
+ local stage suffix changed=false active=false enabled=false
+ schedule_owned "$task" || return 1
+ if [[ $calendar != off ]];then
+  [[ $calendar =~ ^(Mon[[:space:]])?\*-\*-\*[[:space:]]([01][0-9]|2[0-3]):[0-5][0-9]:00$ ]] || return 1
+  if [[ ! -f $MANAGER_LIB || -L $MANAGER_LIB ]] || ! cmp -s "$SCRIPT_PATH" "$MANAGER_LIB";then
+   err "$(L '请先安装当前版本的管理脚本。' 'Install this manager version first.')";return 1
+  fi
+  if [[ $task == core-update ]];then scheduled_core_owned || return 1;fi
+ fi
+ if [[ $calendar == off && ! -f $stem.timer ]];then return 0;fi
+ stage=$(mktemp -d "$SYSTEMD_DIR/.skybyte-schedule.XXXXXX") || return 1
+ trap schedule_revert EXIT
+ trap 'exit 130' INT
+ trap 'exit 143' TERM
+ trap 'exit 129' HUP
+ if [[ -f $stem.timer ]];then
+  for suffix in timer service;do cp -p -- "$stem.$suffix" "$stage/old.$suffix" || return 1;done
+  if systemctl is-enabled --quiet "$unit.timer";then enabled=true;fi
+  if systemctl is-active --quiet "$unit.timer";then active=true;fi
+ fi
+ if [[ $calendar != off ]];then
+  schedule_service "$task" > "$stage/new.service" || return 1
+  schedule_timer "$task" "$calendar" > "$stage/new.timer" || return 1
+  chmod 644 "$stage/new.timer" "$stage/new.service" || return 1
+ fi
+ changed=true
+ if [[ -f $stem.timer ]];then systemctl disable --now "$unit.timer" || return 1;fi
+ if [[ $calendar == off ]];then
+  rm -f -- "$stem.service" "$stem.timer" || return 1
+ else
+  for suffix in service timer;do mv -f -- "$stage/new.$suffix" "$stem.$suffix" || return 1;done
+ fi
+ systemctl daemon-reload || return 1
+ if [[ $calendar != off ]];then
+  systemctl enable --now "$unit.timer" || return 1
+  systemctl is-active --quiet "$unit.timer" || return 1
+  systemctl is-enabled --quiet "$unit.timer" || return 1
+ fi
+ changed=false
+)
+stable_version(){
+ [[ $1 =~ ^(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})$ ]]
+}
+version_newer(){
+ local a b c x y z
+ stable_version "$1" && stable_version "$2" || return 1
+ IFS=. read -r a b c <<< "$1"
+ IFS=. read -r x y z <<< "$2"
+ (( a>x || (a==x && (b>y || (b==y && c>z))) ))
+}
+schedule_record(){
+ local file=$BASE/skybyte-$1.status tmp stamp
+ [[ ! -L $file && ( ! -e $file || -f $file ) ]] || return 1
+ stamp=$(date -u '+%Y-%m-%dT%H:%M:%SZ') || return 1
+ tmp=$(mktemp "$BASE/.schedule-result.XXXXXX") || return 1
+ if ! printf '%s %s %s %s\n' "$stamp" "$2" "$3" "$4" > "$tmp" || ! mv -f -- "$tmp" "$file";then
+  rm -f -- "$tmp";return 1
+ fi
+}
+schedule_status(){
+ local task=$1 file=$BASE/skybyte-$1.status stamp result current remote label
+ [[ -f $file && ! -L $file ]] || return 0
+ read -r stamp result current remote < "$file" || return 0
+ [[ $stamp =~ ^[0-9T:Z-]+$ ]] || return 0
+ case $result in
+  available)
+   if [[ $task == manager-check ]];then
+    version_newer "$remote" "$MANAGER_VERSION" || return 0
+    label=$(L "管理脚本有新版 v${remote}，按 f → 4 更新" "Manager v$remote available. Update via f → 4")
+   else
+    stable_version "$remote" || return 0
+    label=$(L "sing-box 有新版 v${remote}" "sing-box v$remote available")
+   fi;;
+  current) label=$(L '没有更高的稳定版本' 'No newer stable version');;
+  inactive) label=$(L '主服务未运行，跳过更新' 'Skipped while the main service was inactive');;
+  major) label=$(L '跨主版本，需通过 f → 1 手动确认' 'Major version change. Review via f → 1');;
+  updated) label=$(L 'sing-box 内核已更新' 'sing-box core updated');;
+  failed) label=$(L '任务失败，请检查服务日志' 'Task failed. Check the service log');;
+  *) return 0;;
+ esac
+ if [[ ${2:-} == banner && $result != failed && $result != available && $result != major ]];then return 0;fi
+ printf '%s · %s · %s\n' "$task" "$stamp" "$label"
+ if [[ ${2:-} != banner ]] && stable_version "$current" && stable_version "$remote";then
+  say "检查时版本 v$current / 最新稳定版 v$remote" "At check v$current / latest stable v$remote"
+ fi
+}
+scheduled_core_owned(){
+ local unit=$SYSTEMD_DIR/sing-box.service
+ check_owned || return 1
+ if [[ ! -x $BIN || ! -f $BIN || ! -f $unit || -L $unit ]] ||
+    ! grep -Fxq 'Description=sing-box (managed by singbox-v2)' "$unit" ||
+    ! grep -Fxq "ExecStart=$BIN run -c $CONF" "$unit";then
+  err "$(L '仅支持本工具托管的 sing-box 服务' 'A managed sing-box service is required')";return 1
+ fi
+}
+schedule_run() (
+ local task=$1 mode=$2 current remote result tmp
+ case $task in
+  manager-check)
+   current=$MANAGER_VERSION
+   tmp=$(mktemp "$BASE/.manager-check.XXXXXX") || return 1
+   trap 'rm -f -- "$tmp"' EXIT
+   remote=$(manager_latest "$tmp") || return 1;;
+  core-update)
+   scheduled_core_owned || return 1
+   if [[ $mode == timer ]] && ! systemctl is-active --quiet sing-box.service;then
+    schedule_record "$task" inactive - -;return $?
+   fi
+   current=$("$BIN" version | awk 'NR==1{print $3}') || return 1
+   remote=$(latest) || return 1;;
+  *) return 1;;
+ esac
+ stable_version "$current" && stable_version "$remote" || return 1
+ result=current
+ if version_newer "$remote" "$current";then
+  result=available
+  if [[ $task == core-update && $mode == timer ]];then
+   if [[ ${remote%%.*} != "${current%%.*}" ]];then result=major
+   else
+    unset SKYBYTE_ASSET_DIR
+    apply_update "$remote" scheduled || return 1
+    result=updated
+   fi
+  fi
+ fi
+ schedule_record "$task" "$result" "$current" "$remote"
+)
+schedule_check(){
+ if ! schedule_run "$1" "$2";then
+  schedule_record "$1" failed - - || :
+  err "$(L '检查或更新失败：' 'Check or update failed: ')$1";return 1
+ fi
+ schedule_status "$1"
+}
+scheduled_entry(){
+ local task=$1
+ need_root || return 1
+ [[ -d $BASE && ! -L $BASE && ! -L $LOCK && ( ! -e $LOCK || -f $LOCK ) ]] || return 1
+ exec 9>"$LOCK" || return 1
+ flock -n 9 || { echo 'SKYBYTE busy, skipped / 管理任务正在运行，已跳过';return 0; }
+ load_language
+ schedule_owned "$task" || return 1
+ if [[ ! -f $SYSTEMD_DIR/skybyte-$task.timer ]] || ! systemctl is-enabled --quiet "skybyte-$task.timer";then return 0;fi
+ schedule_check "$task" timer
+}
+schedule_menu(){
+ local task=$1 choice=${2:-} unit=skybyte-$1 calendar time default=09:00
+ schedule_owned "$task" || return 1
+ if [[ $task == core-update ]];then default=04:00;fi
+ if [[ $choice == --menu ]];then
+  if [[ -f $SYSTEMD_DIR/$unit.timer ]];then
+   if systemctl is-enabled --quiet "$unit.timer" && systemctl is-active --quiet "$unit.timer";then
+    say '定时器已启用' 'Timer enabled'
+   else say '定时器未运行或未启用' 'Timer stopped or disabled';fi
+   grep '^OnCalendar=' "$SYSTEMD_DIR/$unit.timer"
+   systemctl show "$unit.timer" -p NextElapseUSecRealtime --no-pager || :
+  else say '未启用定时任务' 'Schedule off';fi
+  schedule_status "$task"
+  printf 'journalctl -u %s.service -n 20 --no-pager\n' "$unit"
+  if [[ $task == core-update ]];then
+   warn "$(L '自动更新 sing-box 同一主版本的稳定版，可能短暂断线。错过时间不补跑。' 'Auto-update stable sing-box within the same major version. Brief downtime possible. No catch-up runs.')"
+  else say '仅查询管理脚本，不自动安装。' 'Manager notifications only. No automatic installation.';fi
+  say '1. 立即检查（不安装）  2. 每天  3. 每周一  4. 关闭  0. 返回' '1. Check now (no install)  2. Daily  3. Mondays  4. Disable  0. Back'
+  return 0
+ fi
+ case $choice in
+  1) schedule_check "$task" preview;;
+  2|3)
+   prompt_read "$(L "服务器本地时间 HH:MM [$default]：" "Server local time HH:MM [$default]: ")" time || return 0
+   time=${time:-$default}
+   [[ $time =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || { err 'HH:MM';return 1; }
+   calendar="*-*-* $time:00"
+   if [[ $choice == 3 ]];then calendar="Mon $calendar";fi
+   if [[ $task == core-update ]];then
+    warn "$(L '会备份后更新 sing-box 并重启相关服务，可能短暂断线。Linux 内核不会更新。' 'Back up, update sing-box and restart affected services. Brief downtime possible. Linux kernel unchanged.')"
+   fi
+   confirm "$(L "启用 $task ($calendar)？" "Enable $task ($calendar)?")" || return 0
+   schedule_set "$task" "$calendar" || return 1
+   ok "$(L '定时任务已启用' 'Schedule enabled')";;
+  4) confirm "$(L '关闭此定时任务？' 'Disable this schedule?')" || return 0
+   schedule_set "$task" off || return 1
+   rm -f -- "$BASE/$unit.status" || return 1
+   ok "$(L '定时任务已关闭' 'Schedule disabled')";;
+  0) return 0;; *) return 1;;
+ esac
+}
+manager_schedule(){ schedule_menu manager-check "$@"; }
+core_schedule(){ schedule_menu core-update "$@"; }
 media_engine(){
  python3 - "$@" <<'PY_MEDIA'
 """Verified, on-demand upstream diagnostics. No node configuration is read."""
@@ -9730,7 +10073,7 @@ XHTTP: a → 3 starts guided deployment; a → 6 selects manual parameters; b �
 6. Certificates: main f → 6 issues isolated ACME/Certbot certificates using HTTP-01 or Cloudflare DNS-01; auto-renew is opt-in. HTTP requires public TCP80. DNS tokens remain private. Existing websites/certificates are preserved.
 7. WARP/media: main d → 9 / 8. WARP defaults to selected media/AI domains. It cannot guarantee location or unlocking. Anonymous tests do not verify playback. WARP menu 6 maintains catalogs; applying them is a separate confirmation.
 8. Backup: main f → 2 creates a backup; 3 restores it; 7 lists/preflights/encrypts/imports or explicitly prunes old backups. Backups contain keys. Restore keeps current usage/policies and current subscription tokens.
-9. Versions: main f → 1 selects this release's tested core, latest stable or a specific version/downgrade. Every managed config must validate; weekly auto-update remains removed.
+9. Versions: main f → 1 selects this release's tested core, latest stable or a specific version/downgrade. Every managed config must validate; f → 9 schedules manager notifications. f → 10 schedules sing-box upgrades. Both start off.
 10. Resources: main d → 7. Each account uses a core. Capacity depends on measured memory/CPU/traffic. Account quotas are periodically enforced, not byte-exact billing.
 11. Residential landing / VPS relay: main d → 10, then 6 for step-by-step help. Import one Reality/Vision or HY2 landing URI/JSON. Clients connect to this VPS and destinations see the landing exit. Self-signed HY2 requires trusted public certificate material. Relay and WARP are alternative routing policies; failed relay traffic has no automatic direct fallback. Measure both links before judging speed.
 12. HAProxy TCP passthrough: main d → 11, then 12 for help. A may run only the TCP forwarder; B runs the authenticated Reality/Trojan node. On the phone, keep B's credentials/SNI/TLS trust and change only the address/port to A. HY2/raw UDP are unsupported. User quotas belong on B. This menu has separate backup/restore/uninstall controls; full sing-box backups include a haproxy subdirectory for separate restoration.
@@ -9750,7 +10093,7 @@ XHTTP：a → 3 自动部署；a → 6 手动安装；b → 11 管理节点。�
 6. 证书：主菜单f → 6，用隔离的 ACME/Certbot 目录通过 HTTP-01 或 Cloudflare DNS-01申请，自动续签需手动开启。HTTP须公网 TCP80可达，DNS Token私密保存，不停止已有网站、不覆盖外部证书。
 7. WARP/流媒体：主菜单d → 9 / 8。WARP默认仅所选流媒体和AI域名，不能保证国家或解锁；匿名检测不验证播放。WARP菜单6维护规则列表，应用新列表需单独确认。
 8. 备份：主菜单f → 2新建、3恢复、7列表/预检/加密导出/导入/确认清理旧备份。备份含私钥。恢复保留当前用量、策略和当前订阅Token。
-9. 版本：主菜单f → 1选脚本已验证版本（可能降级）、最新稳定版或指定版本/降级，须检查全部托管配置。每周自动更新保持移除。
+9. 版本：主菜单f → 1选脚本已验证版本（可能降级）、最新稳定版或指定版本/降级，须检查全部托管配置。f → 9 定时检查管理脚本，f → 10 定时更新 sing-box 内核，默认均关闭。
 10. 资源：主菜单d → 7，每个用户一个内核，容量需实测。配额周期检查，不是精确计费。
 11. 住宅落地 / VPS 中转：主菜单d → 10，再选6查看具体步骤，导入一个 Reality/Vision 或 HY2 落地链接/JSON。客户端连接本 VPS，网站看到落地出口。自签名 HY2 须提供可信公开证书；中转与 WARP 分流择一启用，中转失败不自动直连。速度需按两段链路实测。
 12. HAProxy TCP 透传：主菜单d → 11，再选12查看说明。A 可只运行 TCP 转发，B 运行带认证的 Reality/Trojan 节点；手机保留 B 的认证、SNI及TLS验证，仅改连接地址和端口为 A。不支持 HY2/原生UDP。配额在 B 管理。本菜单可单独备份、恢复与卸载，完整 sing-box 备份中的 haproxy 子目录需单独恢复。
@@ -12525,6 +12868,8 @@ sub_menu(){
    say ' 6. ACME 证书申请与续签' ' 6. ACME issuance and renewal'
    say ' 7. 备份管理与加密导出' ' 7. Backup management and encryption'
    say ' 8. Debian 安全更新（漏洞修复）' ' 8. Debian security updates'
+   say ' 9. 定时检查管理脚本更新（仅提醒）' ' 9. Scheduled manager checks (notify only)'
+   say '10. 定时更新 sing-box 内核' '10. Scheduled sing-box core upgrades'
    ;;
   6)
    say ' 1. 切换语言' ' 1. Change language'
@@ -12580,6 +12925,8 @@ sub_menu(){
   5:6) MAIN_ACTION=acme;;
   5:7) MAIN_ACTION=backup_tools;;
   5:8) MAIN_ACTION=debian_security_update;;
+  5:9) MAIN_ACTION=manager_schedule;;
+  5:10) MAIN_ACTION=core_schedule;;
   6:1) MAIN_ACTION=language;;
   6:2) MAIN_ACTION=notice;;
   6:3) MAIN_ACTION=uninstall;;
@@ -12606,6 +12953,7 @@ dispatch_action(){
  ipv6) ipv6_menu "$@";;
  reality) reality_menu "$@";;
  rescue) rescue_menu "$@";;
+ manager_schedule|core_schedule) "$action" "$@";;
  debian_security_update) debian_security_update;;
  manager_update) manager_update;; certificate) certificate_menu "$@";; resources) report_output resource_info;;
  update) core_versions "$@";; settings) node_settings "$@";; online) online_menu "$@";; acme) acme_menu "$@";; backup_tools) backup_tools "$@";; help) usage_help;; backup) backup manual;; restore) restore;;
@@ -12659,6 +13007,7 @@ navigation_action(){
   reality) run_submenu reality_menu;;
   install_ipv6) run_submenu ipv6_install_menu;;
   hop) run_submenu hop;; update) run_submenu core_versions;;
+  manager_schedule|core_schedule) run_submenu "$1";;
   backup_tools) run_submenu backup_tools;; users) users_manager;;
   *) run_menu_action dispatch_action "$1";;
  esac
@@ -12686,6 +13035,8 @@ main() (
                 Reality · Hysteria2 · VPS
 LOGO
   printf '==============================================%s\n' "$RESET"
+  schedule_status manager-check banner
+  schedule_status core-update banner
   report_output users_summary
   printf '%s' "$GREEN"
   say '【节点管理】' '[Node management]'
@@ -12742,6 +13093,7 @@ bootstrap(){
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
  case ${1:-} in
   --help|-h) load_language;usage_help;exit 0;;
+  --scheduled-manager-check|--scheduled-core-update) scheduled_entry "${1#--scheduled-}";exit $?;;
   --self-check) manager_self_check; exit $?;;
   --check-port) [[ $# == 3 ]] || { echo 'Usage: bash singbox-v2.sh --check-port HOST PORT' >&2;exit 2; }
     require_cmd python3 || exit 1

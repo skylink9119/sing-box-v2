@@ -83,6 +83,8 @@ sub_menu(){
    say ' 6. ACME 证书申请与续签' ' 6. ACME issuance and renewal'
    say ' 7. 备份管理与加密导出' ' 7. Backup management and encryption'
    say ' 8. Debian 安全更新（漏洞修复）' ' 8. Debian security updates'
+   say ' 9. 定时检查管理脚本更新（仅提醒）' ' 9. Scheduled manager checks (notify only)'
+   say '10. 定时更新 sing-box 内核' '10. Scheduled sing-box core upgrades'
    ;;
   6)
    say ' 1. 切换语言' ' 1. Change language'
@@ -138,6 +140,8 @@ sub_menu(){
   5:6) MAIN_ACTION=acme;;
   5:7) MAIN_ACTION=backup_tools;;
   5:8) MAIN_ACTION=debian_security_update;;
+  5:9) MAIN_ACTION=manager_schedule;;
+  5:10) MAIN_ACTION=core_schedule;;
   6:1) MAIN_ACTION=language;;
   6:2) MAIN_ACTION=notice;;
   6:3) MAIN_ACTION=uninstall;;
@@ -164,6 +168,7 @@ dispatch_action(){
  ipv6) ipv6_menu "$@";;
  reality) reality_menu "$@";;
  rescue) rescue_menu "$@";;
+ manager_schedule|core_schedule) "$action" "$@";;
  debian_security_update) debian_security_update;;
  manager_update) manager_update;; certificate) certificate_menu "$@";; resources) report_output resource_info;;
  update) core_versions "$@";; settings) node_settings "$@";; online) online_menu "$@";; acme) acme_menu "$@";; backup_tools) backup_tools "$@";; help) usage_help;; backup) backup manual;; restore) restore;;
@@ -217,6 +222,7 @@ navigation_action(){
   reality) run_submenu reality_menu;;
   install_ipv6) run_submenu ipv6_install_menu;;
   hop) run_submenu hop;; update) run_submenu core_versions;;
+  manager_schedule|core_schedule) run_submenu "$1";;
   backup_tools) run_submenu backup_tools;; users) users_manager;;
   *) run_menu_action dispatch_action "$1";;
  esac
@@ -244,6 +250,8 @@ main() (
                 Reality · Hysteria2 · VPS
 LOGO
   printf '==============================================%s\n' "$RESET"
+  schedule_status manager-check banner
+  schedule_status core-update banner
   report_output users_summary
   printf '%s' "$GREEN"
   say '【节点管理】' '[Node management]'
@@ -300,6 +308,7 @@ bootstrap(){
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
  case ${1:-} in
   --help|-h) load_language;usage_help;exit 0;;
+  --scheduled-manager-check|--scheduled-core-update) scheduled_entry "${1#--scheduled-}";exit $?;;
   --self-check) manager_self_check; exit $?;;
   --check-port) [[ $# == 3 ]] || { echo 'Usage: bash singbox-v2.sh --check-port HOST PORT' >&2;exit 2; }
     require_cmd python3 || exit 1

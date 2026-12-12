@@ -20,7 +20,18 @@
 
 ---
 
-# SKYBYTE Manager v3.0.0
+# SKYBYTE Manager v3.1.0
+
+**v3.1.0** adds two independent systemd timers, both off by default.
+
+| Menu | Task | Default time when configured |
+| --- | --- | --- |
+| **f → 9** | Check the latest stable Manager release and show a prompt in `sb`. Use **f → 4** to install manually. | 09:00 |
+| **f → 10** | Upgrade the managed sing-box core within its current major version. Linux and Xray are unchanged. | 04:00 |
+
+Choose **1** to check now without installing, **2** for daily, **3** for Mondays, or **4** to disable. Enter server local time as HH:MM, review the schedule and confirm with `y`. The menu shows the next trigger and the last result (UTC). For unattended upgrades, select a quiet window. Connections can briefly drop while services restart.
+
+Manager checks can catch up after downtime. Core upgrades skip missed windows, inactive deployments and lock contention. Upgrades require a newer stable version, a matching SHA-256 digest, compatible configurations and a successful backup. Major version changes require **f → 1**. On restart failure the manager tries to restore the previous binary and restart the affected services. Review the service log if recovery is incomplete. Removing only managed services also removes the core timer. Removing the manager removes both schedules.
 
 **v3.0.0** verifies the first download, checks service recovery after an update, and separates manager removal from service removal. Existing paths, shortcuts and ownership markers are unchanged.
 
@@ -120,13 +131,13 @@ Requires root, Ubuntu/Debian and systemd. Log in as root and paste this single c
 
 <!-- SKYBYTE_INSTALL_COMMAND_START -->
 ```bash
-(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.0.0/bootstrap.sh' -o "$f"; printf '%s  %s\n' '7fa3b6e799d5767d5373c8a2e788fd9d9396c2dcec19d8308cc6dad6c9b5e9b2' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
+(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.1.0/bootstrap.sh' -o "$f"; printf '%s  %s\n' 'd060d569e1cf18404de34bc840fa8078e781e9515bdf2209a2c13629c54dffb7' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
 ```
 <!-- SKYBYTE_INSTALL_COMMAND_END -->
 
 [`bootstrap.sh`](bootstrap.sh) handles detailed system checks, error messages and temporary-file cleanup. Installation or download failure stops execution, while input remains available for the language prompt and menus. Working APT repositories are required when curl is missing.
 
-The command targets the exact v3.0.0 GitHub release and checks the SHA-256 digest of its bootstrap before running it. It becomes usable once the release assets are published. Obtain it from a trusted copy of this README. To review an unpublished build, check out the source and run `python3 scripts/build.py --check`.
+The command targets the exact v3.1.0 GitHub release and checks the SHA-256 digest of its bootstrap before running it. It becomes usable once the release assets are published. Obtain it from a trusted copy of this README. To review an unpublished build, check out the source and run `python3 scripts/build.py --check`.
 
 The entry point updates only identifiable SKYBYTE Manager files and preserves the current copy on download/validation failure. The installation directory, target script and operation lock must not be symlinks. Retry after any active management operation completes.
 
@@ -147,7 +158,7 @@ Online fresh installation resolves the latest official stable sing-box release, 
 | c | Users and quotas | Accounts / usage / quota / expiry / diagnostics / resources |
 | d | Server and network | Initialization / UFW / firewall / BBR / hopping / traffic / resources / media / WARP / sing-box relay / HAProxy TCP passthrough / Reality target checks |
 | e | Status and logs | Controls / logs / Argo status |
-| f | Updates and backups | Core versions / backup / restore / manager updates / certificates / ACME / encrypted backups |
+| f | Updates and backups | Core versions / backup / restore / manager updates / certificates / ACME / encrypted backups / scheduled checks and upgrades |
 | g | Script settings and uninstall | Language / privacy / uninstall / guide |
 | q | Exit | |
 
@@ -226,7 +237,7 @@ The former IP information, basic network and HY2/Shadowrocket diagnostic menu en
 
 Hopping is off by default, under **d → 5**, with nftables (default) or iptables. The default range is `20000–40000`; ranges within 1024–65535 may contain at most 20001 ports. IPv4 UDP maps to the actual HY2 listener. Only the dedicated `ip singbox_v2_hop` table or `SKYBYTE_HY2_HOP` NAT chain is used. Existing named rules and account HY2 port overlaps are rejected. systemd persists rules and active UFW permits the range. sing-box/Mihomo exports include the range and a 30-second interval; basic URIs retain the base port. Allow the range in your provider firewall. Disabling hopping leaves UFW rules for manual cleanup to avoid deleting rules used by other applications. Hopping does not guarantee relief from throttling or UDP blocking; providers must allow the range.
 
-Updates back up first, download and check a candidate binary, then replace the binary, restart and check service health. Startup failures restore the previous binary. Manual updates require confirmation. Weekly automatic updates have been removed. Startup backs up and retires owned legacy update units, preserving modified or unowned units. Service health alone does not prove client connectivity.
+Updates validate the candidate binary and back up the deployment before switching, restarting and checking the services. Startup failures restore the previous binary. Manual updates require confirmation. Startup backs up and retires owned legacy update units, preserving modified or unowned units. Service health alone does not prove client connectivity.
 
 New backups use separate `config/`, `state.json` and `sing-box.bin` paths, including external TLS certificate/key snapshots. Restore backs up the deployment and journals original file contents/modes privately, publishing each managed config/certificate/binary atomically. Failure rolls back files and original service activity/boot states; incomplete rollback is reported with retained transaction/backup paths. Unrelated configuration files are preserved. Success refreshes client exports and disables managed hopping; re-enable it when required. Other nftables tables are untouched. The old broken directory/binary backup layout is not directly supported. Backups are not automatically pruned; protect disk space and private keys.
 
@@ -397,7 +408,7 @@ Only personal client exports are accessible: no directory listing, admin nodes, 
 
 ## Versions, backups and rule maintenance (V2.5)
 
-**f → 1** selects tested 1.14.3, latest stable, or a specified stable version/downgrade. Official releases are digest-verified and must validate every admin/account/Argo/native-WARP configuration. Configurations are not silently regenerated; startup failure rolls the core back. Weekly automatic updates remain removed.
+**f → 1** selects tested 1.14.4, latest stable, or a specified stable version/downgrade. Official releases are digest-verified and must validate every admin/account/Argo/native-WARP configuration. Configurations are not silently regenerated; startup failure rolls the core back. Configure optional scheduled upgrades in **f → 10**.
 
 **f → 7** lists/creates/preflights backups, exports/imports GnuPG AES256 passphrase-encrypted archives and explicitly prunes older managed backups. New snapshots include SHA256 manifests. Preflight uses the currently trusted engine, never the executable inside an imported archive. Import only your own trusted backups. Hidden passphrases use file descriptors, not process arguments; forgotten passphrases cannot be recovered.
 

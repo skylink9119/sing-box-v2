@@ -5,8 +5,8 @@ set -Eeuo pipefail
 umask 077
 if [[ -t 2 && -z ${NO_COLOR:-} ]]; then RED=$'\033[1;31m'; RESET=$'\033[0m'; else RED=''; RESET=''; fi
 err(){ printf '%s%s%s\n' "$RED" "$*" "$RESET" >&2; }
-RELEASE_VERSION=3.0.0
-MANAGER_SHA256=efb2ed83175e19fd009b5050e949158bb9b52d682248989fa03ed478fff57f75
+RELEASE_VERSION=3.1.0
+MANAGER_SHA256=39c8d6ca4e9eb5a25c611e118b2b3a0e8565f22f4287712e13b40f437e1d9b4c
 RELEASE_URL=https://github.com/skylink9119/sing-box-v2/releases/download/v$RELEASE_VERSION
 URL=$RELEASE_URL/singbox-v2.sh
 MANAGER_DIR=/usr/local/lib/singbox-v2

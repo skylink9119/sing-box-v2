@@ -7,12 +7,14 @@ download_binary(){
  tmp=$(mktemp -d) || return 1
  asset="sing-box-$version-linux-$arch.tar.gz"
  if ! curl -q -fsSL --connect-timeout 10 --proto '=https' --proto-redir '=https' --retry 2 --max-time 30 "https://api.github.com/repos/SagerNet/sing-box/releases/tags/v$version" -o "$tmp/release.json"; then rm -rf "$tmp"; return 1; fi
- sum=$(python3 - "$tmp/release.json" "$asset" <<'PY'
+ sum=$(python3 - "$tmp/release.json" "$asset" "$version" <<'PY'
 import json,sys
 with open(sys.argv[1]) as f: r=json.load(f)
-assert not r['draft'] and not r['prerelease']
+if r.get('draft') is not False or r.get('prerelease') is not False or r.get('tag_name')!='v'+sys.argv[3]:
+ raise SystemExit('Invalid stable release metadata')
 a=next(a for a in r['assets'] if a['name']==sys.argv[2])
-digest=a.get('digest') or ''; assert digest.startswith('sha256:')
+digest=a.get('digest') or ''
+if not digest.startswith('sha256:'):raise SystemExit('Missing SHA256')
 print(digest.split(':',1)[1])
 PY
  ) || { rm -rf "$tmp"; return 1; }
@@ -75,42 +77,97 @@ update(){
  confirm "$(L '更新会短暂中断连接，继续？' 'Update briefly interrupts connections. Continue?')" || return 0
  apply_update "$new"
 }
-managed_restart(){
- local argo_active=false tunnel_active=false users_active=false
- if [[ -f $BASE/warp-gateway.json ]] && systemctl is-active --quiet skybyte-warp-gateway.service; then systemctl restart skybyte-warp-gateway.service && systemctl is-active --quiet skybyte-warp-gateway.service || return 1; fi
- if [[ -f $SYSTEMD_DIR/skybyte-argo-node.service ]] && systemctl is-active --quiet skybyte-argo-node.service; then argo_active=true; fi
- if [[ -f $SYSTEMD_DIR/skybyte-argo-tunnel.service ]] && systemctl is-active --quiet skybyte-argo-tunnel.service; then tunnel_active=true; fi
- if [[ -f $BASE/users.json ]] && systemctl is-active --quiet skybyte-users.service; then users_guard || return 1; users_active=true; fi
- admin_restart || return 1
- if [[ $argo_active == true ]]; then
-  systemctl restart skybyte-argo-node.service && systemctl is-active --quiet skybyte-argo-node.service || return 1
-  if [[ $tunnel_active == true ]]; then systemctl restart skybyte-argo-tunnel.service || return 1; fi
- fi
- if [[ $users_active == true ]]; then systemctl restart skybyte-users.service || return 1; fi
+# Capture the services to restart only once, before changing the binary.
+# A failed restart must not exclude that unit from recovery.
+core_restart_group(){
+ local unit failed=false
+ for unit in "${core_units[@]}";do
+  if [[ $unit == sing-box.service ]];then
+   if [[ $origin == scheduled ]];then
+    if ! systemctl restart sing-box.service || ! service_healthy;then failed=true;fi
+   elif ! admin_restart;then failed=true;fi
+  elif ! systemctl restart "$unit" || ! systemctl is-active --quiet "$unit";then
+   failed=true
+  fi
+  if [[ $failed == true ]];then
+   err "$(L '服务未恢复：' 'Service did not recover: ')$unit"
+   if [[ $1 != rollback ]];then return 1;fi
+   failed=false
+   rc_recovery=1
+  fi
+ done
 }
-apply_update(){
- local new=$1 snap candidate
- candidate=$(mktemp "$BASE/sing-box.candidate.XXXXXX") || return 1
- snap=$(backup) || { rm -f "$candidate"; return 1; }
- download_binary "$new" "$candidate" || { rm -f "$candidate"; return 1; }
- if [[ -f $BASE/warp-gateway.json ]]; then "$candidate" check -c "$BASE/warp-gateway.json" || { rm -f "$candidate"; return 1; }; fi
- "$candidate" check -c "$CONF" || { rm -f "$candidate"; return 1; }
- if [[ -f $BASE/argo-server.json ]]; then "$candidate" check -c "$BASE/argo-server.json" || { rm -f "$candidate"; return 1; }; fi
- if [[ -f $BASE/users.json ]]; then if ! users_guard || ! users_engine validate "$candidate"; then rm -f "$candidate"; return 1; fi; fi
- if ! command install -m 755 "$candidate" "$BIN"; then rm -f "$candidate"; return 1; fi; rm -f "$candidate"
- if ! managed_restart; then
-  command install -m 755 "$snap/sing-box.bin" "$BIN"; warp_restore_snapshot "$snap" || :; admin_restart || :; argo_restore_snapshot "$snap" || :; users_restore_snapshot "$snap" || :
-  err "$(L '更新失败，已恢复原二进制' 'Update failed; original binary restored')"; return 1
+core_update_finish(){
+ local rc=$? rc_recovery=0
+ trap - EXIT
+ if [[ $switched == true && $complete != true ]];then
+  if mv -f -- "$stage/previous" "$BIN";then
+   core_restart_group rollback || rc_recovery=1
+  else rc_recovery=1;fi
+  if [[ $rc_recovery == 0 ]];then
+   err "$(L '更新失败，已恢复原内核和服务。' 'Update failed. Previous binary and services restored.')"
+  else
+   err "$(L '回滚不完整，请立即检查服务。备份：' 'Rollback incomplete. Check services now. Backup: ')$snap"
+  fi
+  rc=1
  fi
- python3 - "$BASE/core-version.json" "$new" "$CORE_RECOMMENDED" <<'PY_CORE_VERSION'
+ rm -rf -- "$stage"
+ return "$rc"
+}
+apply_update() (
+ local new=$1 origin=${2:-manual} snap='' stage candidate reported unit switched=false complete=false
+ local -a core_units=()
+ check_owned || return 1
+ [[ -f $BIN && ! -L $BASE/core-version.json ]] || return 1
+ stage=$(mktemp -d "${BIN%/*}/.skybyte-core.XXXXXX") || return 1
+ trap core_update_finish EXIT
+ trap 'exit 130' INT
+ trap 'exit 143' TERM
+ trap 'exit 129' HUP
+ candidate=$stage/candidate
+ download_binary "$new" "$candidate" || return 1
+ if [[ $origin == scheduled ]];then
+  reported=$("$candidate" version | awk 'NR==1{print $3}') || return 1
+  [[ $reported == "$new" ]] || { err 'Candidate version mismatch / 候选版本不符';return 1; }
+ fi
+ if [[ -f $BASE/warp-gateway.json ]];then "$candidate" check -c "$BASE/warp-gateway.json" || return 1;fi
+ "$candidate" check -c "$CONF" || return 1
+ if [[ -f $BASE/argo-server.json ]];then "$candidate" check -c "$BASE/argo-server.json" || return 1;fi
+ if [[ -f $BASE/users.json ]];then users_guard && users_engine validate "$candidate" || return 1;fi
+ snap=$(backup) || return 1
+ # Keep both sides of the rename on the binary's filesystem.
+ command install -m 755 "$snap/sing-box.bin" "$stage/previous" || return 1
+ cmp -s "$BIN" "$stage/previous" || return 1
+ if [[ $origin == scheduled ]];then
+  scheduled_core_owned || return 1
+  systemctl is-active --quiet sing-box.service || return 1
+ fi
+ if [[ -f $BASE/warp-gateway.json ]] && systemctl is-active --quiet skybyte-warp-gateway.service;then
+  core_units+=(skybyte-warp-gateway.service)
+ fi
+ core_units+=(sing-box.service)
+ for unit in skybyte-argo-node.service skybyte-argo-tunnel.service skybyte-users.service;do
+  if [[ -f $SYSTEMD_DIR/$unit ]] && systemctl is-active --quiet "$unit";then core_units+=("$unit");fi
+ done
+ chmod 755 "$candidate" || return 1
+ switched=true
+ mv -f -- "$candidate" "$BIN" || return 1
+ core_restart_group apply || return 1
+ python3 - "$BASE/core-version.json" "$new" "$CORE_RECOMMENDED" <<'PY_CORE_VERSION' || return 1
 import json,os,pathlib,sys,tempfile,time
-p=pathlib.Path(sys.argv[1]);assert not p.is_symlink()
+p=pathlib.Path(sys.argv[1])
+if p.is_symlink():raise SystemExit('Version metadata symlink')
 fd,tmp=tempfile.mkstemp(dir=p.parent)
-with os.fdopen(fd,'w') as f:json.dump({'owner':'SKYBYTE core version v1','version':sys.argv[2],'tested':sys.argv[3],'updated_at':int(time.time())},f)
-os.replace(tmp,p)
+try:
+ with os.fdopen(fd,'w') as f:json.dump({'owner':'SKYBYTE core version v1','version':sys.argv[2],'tested':sys.argv[3],'updated_at':int(time.time())},f)
+ os.replace(tmp,p)
+finally:
+ if os.path.exists(tmp):os.unlink(tmp)
 PY_CORE_VERSION
+ complete=true
+ if [[ $origin == manual ]];then rm -f -- "$BASE/skybyte-core-update.status" || :;fi
  ok "$(L '更新完成，请检查客户端连接' 'Updated; verify client connectivity')"
-}
+)
 service_healthy(){ sleep 2; systemctl is-active --quiet sing-box; }
 retire_auto_update(){
  local unit timer saved
@@ -128,7 +185,7 @@ retire_auto_update(){
  rm -f "$unit" "$timer";systemctl daemon-reload || return 1
  say "已停用旧每周更新，服务文件备份：$saved" "Legacy weekly updater retired; unit backups: $saved"
 }
-update_auto(){ warn "$(L '每周自动更新已移除，请使用手动更新' 'Weekly updates removed; use manual updates')"; }
+update_auto(){ warn "$(L '旧定时任务已停用。新任务请从 f → 10 设置。' 'Legacy task disabled. Configure the new schedule in f → 10.')"; }
 status(){
  systemctl --no-pager status sing-box 2>&1 | head -25 || :
  local protocol port
