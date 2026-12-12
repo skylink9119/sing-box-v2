@@ -599,11 +599,23 @@ sha256sum(){ shasum -a 256 "$@"; }
 curl(){ local url= out=; while (($#)); do if [[ $1 == -o ]]; then out=$2; shift 2; else url=$1; shift; fi; done
 if [[ $url == *.tar.gz ]]; then cp """+shlex.quote(str(archive))+""" "$out"; else cp """+shlex.quote(str(manifest))+""" "$out"; fi; }
 """
-        data={'draft':False,'prerelease':False,'assets':[{'name':asset,'digest':'sha256:'+digest}]}
+        data={'tag_name':'v'+version,'draft':False,'prerelease':False,'assets':[{'name':asset,'digest':'sha256:'+digest}]}
         manifest.write_text(json.dumps(data))
         target=self.root/'downloaded'
         self.shell(mocks+'download_binary '+version+' '+shlex.quote(str(target)))
         original=target.read_bytes()
+        for tag in (None, 'v1.14.2'):
+            with self.subTest(tag=tag):
+                invalid=data.copy()
+                if tag is None:
+                    del invalid['tag_name']
+                else:
+                    invalid['tag_name']=tag
+                manifest.write_text(json.dumps(invalid))
+                result=self.shell(mocks+'download_binary '+version+' '+shlex.quote(str(target)),ok=False)
+                self.assertNotEqual(result.returncode,0)
+                self.assertIn('Invalid stable release metadata',result.stderr)
+                self.assertEqual(target.read_bytes(),original)
         data['assets'][0]['digest']='sha256:'+'0'*64; manifest.write_text(json.dumps(data))
         self.assertNotEqual(self.shell(mocks+'download_binary '+version+' '+shlex.quote(str(target)),ok=False).returncode,0)
         self.assertEqual(target.read_bytes(),original)
