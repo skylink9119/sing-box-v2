@@ -23,7 +23,7 @@ class CurlBootstrapTest(unittest.TestCase):
         self.staging = self.root/'staging'; self.staging.mkdir()
         self.log = self.root/'events'
 
-    def run_case(self, present=False, failure='', uid='0', distribution='debian', dependencies=False, quickstart=False):
+    def run_case(self, present=False, failure='', uid='0', distribution='debian', dependencies=False, quickstart=False, short=False):
         available = self.root/'curl-present'
         available.unlink(missing_ok=True); self.log.unlink(missing_ok=True)
         if present: available.touch()
@@ -88,7 +88,9 @@ bash(){
             source = 'source '+shlex.quote(str(ROOT/'install.sh'))+'\n'
             action = 'installer_dependencies'
         else:
-            if quickstart:
+            if short:
+                action = self.short_command()
+            elif quickstart:
                 action = (ROOT/'README.md').read_text().split('<!-- SKYBYTE_INSTALL_COMMAND_START -->')[1].split('```bash')[1].split('```')[0]
             else:
                 action = (ROOT/'bootstrap.sh').read_text()
@@ -199,6 +201,33 @@ bash(){
                 result, events = self.run_case(failure=failure, dependencies=True)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(events, ['packages:--no-install-recommends curl ca-certificates python3 util-linux'])
+
+    def short_command(self):
+        commands = []
+        for name in ('README.md', 'README_EN.md'):
+            text = (ROOT / name).read_text().split('<!-- SKYBYTE_INSTALL_COMMAND_START -->')[0]
+            commands.append(text.rsplit('```bash\n', 1)[1].split('\n```')[0])
+        self.assertEqual(commands[0], commands[1])
+        return commands[0]
+
+    def test_short_command_installs_curl_only_if_missing_and_preserves_input(self):
+        for present in (False, True):
+            with self.subTest(present=present):
+                result, events = self.run_case(present=present, short=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                apt = [] if present else ['apt:update', 'apt:install -y curl ca-certificates']
+                self.assertEqual(events, apt + [
+                    'download:-qfsSLm60 --proto =https https://sky9119.cc/sb.sh',
+                    'launch', 'stdin:menu input preserved'])
+
+    def test_short_command_stops_on_apt_or_download_failure(self):
+        for failure in ('update', 'install', 'unavailable', 'empty', 'download'):
+            with self.subTest(failure=failure):
+                result, events = self.run_case(failure=failure, short=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn('launch', events)
+                if failure in ('update', 'install'):
+                    self.assertTrue(all(event.startswith('apt:') for event in events))
 
     def test_tampered_first_download_is_not_executed(self):
         result, events = self.run_case(present=True, failure='tampered', quickstart=True)

@@ -129,7 +129,16 @@ Credentials and exports stay on the VPS. Install a firewall, allow SSH and actua
 
 ## Ubuntu/Debian VPS installation
 
-Requires root, Ubuntu/Debian and systemd. Log in as root and paste this single command into Bash. When curl is missing, it is installed together with CA certificates; the bootstrap script handles the remaining checks.
+Run this in Bash as root on Ubuntu or Debian with systemd. If curl is missing, this command first installs curl and CA certificates using APT. The short command downloads the latest stable release over HTTPS. It trusts the first download without a pinned hash. The bootstrap checks the installer’s SHA-256 before running it.
+
+```bash
+(command -v curl >/dev/null || (apt-get update && apt-get install -y curl ca-certificates)) && (s=$(curl -qfsSLm60 --proto '=https' https://sky9119.cc/sb.sh) && bash -c "${s:?}")
+```
+
+<details>
+<summary>Pin the release and verify the bootstrap SHA-256</summary>
+
+This command installs curl and CA certificates through APT if curl is missing.
 
 <!-- SKYBYTE_INSTALL_COMMAND_START -->
 ```bash
@@ -140,6 +149,8 @@ Requires root, Ubuntu/Debian and systemd. Log in as root and paste this single c
 [`bootstrap.sh`](bootstrap.sh) handles detailed system checks, error messages and temporary-file cleanup. Installation or download failure stops execution, while input remains available for the language prompt and menus. Working APT repositories are required when curl is missing.
 
 The command targets the exact v3.1.1 GitHub release and checks the SHA-256 digest of its bootstrap before running it. It becomes usable once the release assets are published. Obtain it from a trusted copy of this README. To review an unpublished build, check out the source and run `python3 scripts/build.py --check`.
+
+</details>
 
 The entry point updates only identifiable SKYBYTE Manager files and preserves the current copy on download/validation failure. The installation directory, target script and operation lock must not be symlinks. Retry after any active management operation completes.
 

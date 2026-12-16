@@ -129,7 +129,16 @@ bash singbox-v2.sh --check-port VPS_IP_OR_DOMAIN 443
 
 ## Ubuntu/Debian VPS 一键安装
 
-需要 root、Ubuntu/Debian 和 systemd。以 root 账号登录 VPS，在 Bash 终端复制运行下面这一条命令。缺少 `curl` 时会自动安装 `curl` 和 CA 证书；其余检查由启动脚本完成。
+在使用 systemd 的 Ubuntu 或 Debian 上，以 root 登录 Bash。运行以下命令安装最新稳定版。若缺少 `curl`，命令会先通过 APT 安装 `curl` 和 CA 证书。短命令通过 HTTPS 获取引导脚本，首次下载不核对固定摘要。引导脚本会在运行安装器前校验其 SHA-256。
+
+```bash
+(command -v curl >/dev/null || (apt-get update && apt-get install -y curl ca-certificates)) && (s=$(curl -qfsSLm60 --proto '=https' https://sky9119.cc/sb.sh) && bash -c "${s:?}")
+```
+
+<details>
+<summary>固定版本并校验引导脚本的 SHA-256</summary>
+
+若缺少 `curl`，下面的命令会先通过 APT 安装 `curl` 和 CA 证书。
 
 <!-- SKYBYTE_INSTALL_COMMAND_START -->
 ```bash
@@ -140,6 +149,8 @@ bash singbox-v2.sh --check-port VPS_IP_OR_DOMAIN 443
 详细的系统检查、错误提示和临时文件清理由 [`bootstrap.sh`](bootstrap.sh) 处理。安装或下载失败会停止，并保留后续语言选择和菜单输入。缺少 `curl` 时，需要可用的 APT 软件源。
 
 上述命令固定下载 v3.1.1 的引导文件，先核对 SHA-256，再运行。对应版本的 GitHub Release 资产发布后才能使用。请从可信来源复制完整命令。发布前可以在源码目录运行 `python3 scripts/build.py --check` 检查构建。
+
+</details>
 
 一键入口只更新可识别的 SKYBYTE Manager 脚本，下载/语法检查失败保留原副本；安装目录、目标脚本和操作锁不能为软链接。已有管理任务执行中时，请等待任务完成后重试。
 
