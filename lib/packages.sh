@@ -55,7 +55,28 @@ apt_archive_filter(){
 }
 apt_prepare_archive(){ apt_transaction prepare; }
 apt_refresh(){ apt_transaction refresh; }
-apt_install(){ apt_transaction install "$@"; }
+apt_package_status(){
+ dpkg-query -W -f='${Status}' -- "$1" 2>/dev/null
+}
+apt_grub_pending(){
+ local state
+ state=$(apt_package_status grub-pc) || return 1
+ case $state in
+  *" half-configured"|*" half-installed"|*" unpacked"|*" reinstreq "*) return 0;;
+  *) return 1;;
+ esac
+}
+apt_grub_warning(){
+ warn "$(L 'grub-pc 配置未完成，可能阻塞 APT。请先用 dpkg --audit 检查，并通过服务商控制台确认启动方式和引导盘。修复前请勿重启。' 'Incomplete grub-pc configuration may block APT. Run dpkg --audit and confirm boot mode and disk in the provider console. Avoid rebooting until repaired.')" >&2
+}
+apt_install(){
+ if apt_grub_pending;then
+  apt_grub_warning
+  err "$(L '已停止安装软件包，请先修复 grub-pc。' 'Package installation stopped. Repair grub-pc first.')"
+  return 1
+ fi
+ apt_transaction install "$@"
+}
 
 # A source conversion commits only after the requested operation succeeds.
 apt_transaction() (
@@ -135,15 +156,20 @@ apt_update_index(){
  fi
 }
 apt_install_packages() (
- local log status
+ local log status attempt
  log=$(mktemp "${TMPDIR:-/tmp}/skybyte-apt.XXXXXX") || return 1
  trap 'rm -f -- "$log"' EXIT
- if DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" > "$log" 2>&1;then cat "$log";return 0;else status=$?;fi
- cat "$log"
- if grep -Eq '404[[:space:]]|Failed to fetch' "$log";then
+ for attempt in 1 2;do
+  if DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" > "$log" 2>&1;then cat "$log";return 0;else status=$?;fi
+  cat "$log"
+  if apt_grub_pending || grep -Eq 'You must correct your GRUB install devices|error processing package grub-pc([:[:space:]]|$)' "$log";then
+   apt_grub_warning
+   return "$status"
+  fi
+  if [[ $attempt == 2 ]] || ! grep -Eq '404[[:space:]]|Failed to fetch' "$log";then return "$status";fi
   warn "$(L '安装包下载失败，刷新索引并重试一次。' 'Package download failed; refreshing indexes and retrying once.')"
   apt_update_index || return 1
   # Some archive CDN edges cache an earlier 404 even while the package exists.
-  DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" -o Acquire::http::No-Cache=true -o Acquire::https::No-Cache=true || return 1
- else return "$status";fi
+  set -- "$@" -o Acquire::http::No-Cache=true -o Acquire::https::No-Cache=true
+ done
 )

@@ -3,6 +3,37 @@ installation_available(){
  if systemctl list-unit-files sing-box.service --no-legend 2>/dev/null | grep -q sing-box; then err "$(L '已有 sing-box 服务，拒绝覆盖' 'Existing sing-box service found; refusing to overwrite')"; return 1; fi
 }
 # modules/install.sh — build-time module; assembled by scripts/build.py.
+node_ca_ready(){ [[ -s /etc/ssl/certs/ca-certificates.crt && -r /etc/ssl/certs/ca-certificates.crt ]]; }
+node_dependency_ready(){
+ local state tool
+ state=$(apt_package_status "$1") || return 1
+ [[ $state == *" ok installed" ]] || return 1
+ case $1 in
+  ca-certificates) node_ca_ready;return $?;;
+  iproute2) set -- ip ss;;
+  util-linux) set -- flock;;
+  nftables) set -- nft;;
+  procps) set -- ps sysctl;;
+ esac
+ for tool in "$@";do command -v "$tool" >/dev/null || return 1;done
+}
+install_node_dependencies(){
+ local package
+ local -a packages=(curl openssl ca-certificates python3 iproute2 util-linux nftables procps) missing_deps=()
+ for package in "${packages[@]}";do
+  node_dependency_ready "$package" || missing_deps+=("$package")
+ done
+ if (( ! ${#missing_deps[@]} ));then
+  say '节点依赖已就绪，跳过 APT。' 'Node dependencies ready. Skipping APT.'
+  if apt_grub_pending;then apt_grub_warning;fi
+  return 0
+ fi
+ say "需要安装或修复的依赖 ${missing_deps[*]}" "Dependencies to install or repair: ${missing_deps[*]}"
+ apt_install "${missing_deps[@]}" || return 1
+ for package in "${packages[@]}";do
+  node_dependency_ready "$package" || { err "$(L '安装后依赖仍不可用，请检查软件包和文件。' 'Dependency still unavailable after installation. Check package and files.') $package";return 1; }
+ done
+}
 choose_node_name(){
  local value
  prompt_read "$(L '节点名称前缀 [SKYBYTE]（回车默认）：' 'Node name prefix [SKYBYTE] (Enter for default): ')" value || return 1
@@ -146,8 +177,7 @@ install_protocol() (
   [[ $sni =~ ^[a-zA-Z0-9.-]+$ && $sni == *.* && $sni =~ [a-zA-Z] ]] || { err "$(L '无效 SNI' 'Invalid SNI')"; return 1; }
  fi
  if [[ -z ${SKYBYTE_ASSET_DIR:-} ]];then
-  say '安装依赖...' 'Installing dependencies...'
-  apt_install curl openssl ca-certificates python3 iproute2 util-linux nftables procps || { err "$(L '依赖安装失败，尚未生成节点；请检查上方 APT 锁、软件源或网络错误。' 'Dependency installation failed before node generation; inspect the APT lock, repository or network error above.')";return 1; }
+  install_node_dependencies || { err "$(L '依赖安装失败，尚未生成节点。请查看上方的具体错误。' 'Dependency installation failed before node generation. See the error above.')";return 1; }
   require_cmd getent; getent ahosts github.com >/dev/null || { err "$(L 'GitHub DNS 解析失败，请先修复 DNS或使用离线包' 'GitHub DNS lookup failed; repair DNS or use offline assets')"; return 1; }
  else rescue_dependencies && require_cmd openssl || return 1;fi
  [[ $mode == 2 ]] || install_reality_target "$sni" || return 1

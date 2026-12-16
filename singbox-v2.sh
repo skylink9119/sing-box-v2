@@ -8,7 +8,7 @@
 set -Eeuo pipefail
 umask 077
 SCRIPT_PATH="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/$(basename -- "${BASH_SOURCE[0]}")"
-MANAGER_VERSION=3.1.0
+MANAGER_VERSION=3.1.1
 CORE_RECOMMENDED=1.14.4
 BASE=/etc/singbox-v2
 CONF=/etc/sing-box/config.json
@@ -123,7 +123,28 @@ apt_archive_filter(){
 }
 apt_prepare_archive(){ apt_transaction prepare; }
 apt_refresh(){ apt_transaction refresh; }
-apt_install(){ apt_transaction install "$@"; }
+apt_package_status(){
+ dpkg-query -W -f='${Status}' -- "$1" 2>/dev/null
+}
+apt_grub_pending(){
+ local state
+ state=$(apt_package_status grub-pc) || return 1
+ case $state in
+  *" half-configured"|*" half-installed"|*" unpacked"|*" reinstreq "*) return 0;;
+  *) return 1;;
+ esac
+}
+apt_grub_warning(){
+ warn "$(L 'grub-pc 配置未完成，可能阻塞 APT。请先用 dpkg --audit 检查，并通过服务商控制台确认启动方式和引导盘。修复前请勿重启。' 'Incomplete grub-pc configuration may block APT. Run dpkg --audit and confirm boot mode and disk in the provider console. Avoid rebooting until repaired.')" >&2
+}
+apt_install(){
+ if apt_grub_pending;then
+  apt_grub_warning
+  err "$(L '已停止安装软件包，请先修复 grub-pc。' 'Package installation stopped. Repair grub-pc first.')"
+  return 1
+ fi
+ apt_transaction install "$@"
+}
 
 # A source conversion commits only after the requested operation succeeds.
 apt_transaction() (
@@ -203,17 +224,22 @@ apt_update_index(){
  fi
 }
 apt_install_packages() (
- local log status
+ local log status attempt
  log=$(mktemp "${TMPDIR:-/tmp}/skybyte-apt.XXXXXX") || return 1
  trap 'rm -f -- "$log"' EXIT
- if DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" > "$log" 2>&1;then cat "$log";return 0;else status=$?;fi
- cat "$log"
- if grep -Eq '404[[:space:]]|Failed to fetch' "$log";then
+ for attempt in 1 2;do
+  if DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" > "$log" 2>&1;then cat "$log";return 0;else status=$?;fi
+  cat "$log"
+  if apt_grub_pending || grep -Eq 'You must correct your GRUB install devices|error processing package grub-pc([:[:space:]]|$)' "$log";then
+   apt_grub_warning
+   return "$status"
+  fi
+  if [[ $attempt == 2 ]] || ! grep -Eq '404[[:space:]]|Failed to fetch' "$log";then return "$status";fi
   warn "$(L '安装包下载失败，刷新索引并重试一次。' 'Package download failed; refreshing indexes and retrying once.')"
   apt_update_index || return 1
   # Some archive CDN edges cache an earlier 404 even while the package exists.
-  DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" -o Acquire::http::No-Cache=true -o Acquire::https::No-Cache=true || return 1
- else return "$status";fi
+  set -- "$@" -o Acquire::http::No-Cache=true -o Acquire::https::No-Cache=true
+ done
 )
 # Own only /usr/local/bin/sb; never replace the system lrzsz sender at /usr/bin/sb.
 MANAGER_SHORTCUT=${MANAGER_SHORTCUT:-/usr/local/bin/sb}
@@ -1405,6 +1431,37 @@ installation_available(){
  if systemctl list-unit-files sing-box.service --no-legend 2>/dev/null | grep -q sing-box; then err "$(L '已有 sing-box 服务，拒绝覆盖' 'Existing sing-box service found; refusing to overwrite')"; return 1; fi
 }
 # modules/install.sh — build-time module; assembled by scripts/build.py.
+node_ca_ready(){ [[ -s /etc/ssl/certs/ca-certificates.crt && -r /etc/ssl/certs/ca-certificates.crt ]]; }
+node_dependency_ready(){
+ local state tool
+ state=$(apt_package_status "$1") || return 1
+ [[ $state == *" ok installed" ]] || return 1
+ case $1 in
+  ca-certificates) node_ca_ready;return $?;;
+  iproute2) set -- ip ss;;
+  util-linux) set -- flock;;
+  nftables) set -- nft;;
+  procps) set -- ps sysctl;;
+ esac
+ for tool in "$@";do command -v "$tool" >/dev/null || return 1;done
+}
+install_node_dependencies(){
+ local package
+ local -a packages=(curl openssl ca-certificates python3 iproute2 util-linux nftables procps) missing_deps=()
+ for package in "${packages[@]}";do
+  node_dependency_ready "$package" || missing_deps+=("$package")
+ done
+ if (( ! ${#missing_deps[@]} ));then
+  say '节点依赖已就绪，跳过 APT。' 'Node dependencies ready. Skipping APT.'
+  if apt_grub_pending;then apt_grub_warning;fi
+  return 0
+ fi
+ say "需要安装或修复的依赖 ${missing_deps[*]}" "Dependencies to install or repair: ${missing_deps[*]}"
+ apt_install "${missing_deps[@]}" || return 1
+ for package in "${packages[@]}";do
+  node_dependency_ready "$package" || { err "$(L '安装后依赖仍不可用，请检查软件包和文件。' 'Dependency still unavailable after installation. Check package and files.') $package";return 1; }
+ done
+}
 choose_node_name(){
  local value
  prompt_read "$(L '节点名称前缀 [SKYBYTE]（回车默认）：' 'Node name prefix [SKYBYTE] (Enter for default): ')" value || return 1
@@ -1548,8 +1605,7 @@ install_protocol() (
   [[ $sni =~ ^[a-zA-Z0-9.-]+$ && $sni == *.* && $sni =~ [a-zA-Z] ]] || { err "$(L '无效 SNI' 'Invalid SNI')"; return 1; }
  fi
  if [[ -z ${SKYBYTE_ASSET_DIR:-} ]];then
-  say '安装依赖...' 'Installing dependencies...'
-  apt_install curl openssl ca-certificates python3 iproute2 util-linux nftables procps || { err "$(L '依赖安装失败，尚未生成节点；请检查上方 APT 锁、软件源或网络错误。' 'Dependency installation failed before node generation; inspect the APT lock, repository or network error above.')";return 1; }
+  install_node_dependencies || { err "$(L '依赖安装失败，尚未生成节点。请查看上方的具体错误。' 'Dependency installation failed before node generation. See the error above.')";return 1; }
   require_cmd getent; getent ahosts github.com >/dev/null || { err "$(L 'GitHub DNS 解析失败，请先修复 DNS或使用离线包' 'GitHub DNS lookup failed; repair DNS or use offline assets')"; return 1; }
  else rescue_dependencies && require_cmd openssl || return 1;fi
  [[ $mode == 2 ]] || install_reality_target "$sni" || return 1

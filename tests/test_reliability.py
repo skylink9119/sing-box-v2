@@ -39,6 +39,8 @@ class ReliabilityTest(unittest.TestCase):
   self.bin.unlink(missing_ok=True)
   return '''need_root(){ :; };systemctl(){ case $1 in list-unit-files) return 1;;*) return 0;;esac; };ss(){ :; };apt-get(){ :; };getent(){ :; };sleep(){ :; }
 install_check_engine(){ :; };reality_engine(){ :; }
+dpkg-query(){ [[ ${!#} != grub-pc ]] || return 1;echo 'install ok installed'; }
+node_ca_ready(){ :; };ip(){ :; };nft(){ :; };flock(){ :; };sysctl(){ :; }
 cat(){ if [[ ${1:-} == /proc/sys/kernel/random/uuid ]];then printf '%s' '''+shlex.quote(self.uuid)+''';else command cat "$@";fi; }
 curl(){ printf 8.8.8.8; }
 latest(){ echo 1.14.4; }

@@ -67,8 +67,92 @@ install_protocol 1'''
             self.assertNotIn('UNEXPECTED_', result.stdout)
             self.assert_no_node()
 
+    def trixie(self):
+        (self.root/'os-release').write_text('ID=debian\nVERSION_ID="13"\n')
+        return self.install_mocks()+'''
+dpkg-query(){
+ case ${!#} in
+  grub-pc) echo "${grub_state-install ok half-configured}";;
+  nftables) [[ -f $BASE/nft-ready ]] || return 1;echo 'install ok installed';;
+  curl) echo 'hold ok installed';;
+  *) echo 'install ok installed';;
+ esac
+}
+apt-get(){ echo "$*" >> "$BASE/apt-events";return 100; }
+dpkg(){ echo UNEXPECTED_DPKG >&2;return 1; }
+grub-install(){ echo UNEXPECTED_GRUB >&2;return 1; }
+'''
+
+    def test_trixie_ready_skips_apt_and_warns_without_reconfiguring_grub(self):
+        result=self.shell(self.trixie()+'''
+touch "$BASE/nft-ready"
+install_reality_target(){ echo REACHED_NEXT_CHECK;return 1; }
+install_protocol 1''', input='y\n\n\n', ok=False)
+        self.assertIn('Skipping APT', result.stdout)
+        self.assertIn('REACHED_NEXT_CHECK', result.stdout)
+        self.assertIn('grub-pc', result.stderr)
+        self.assertNotIn('UNEXPECTED_', result.stderr)
+        self.assertFalse((self.base/'apt-events').exists())
+        self.assert_no_node()
+
+    def test_trixie_missing_dependency_and_pending_grub_stop_before_writes(self):
+        result=self.shell(self.trixie()+'''
+install_reality_target(){ echo UNEXPECTED_TARGET >&2;return 1; }
+install_protocol 1''', input='y\n\n\n', ok=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('nftables', result.stdout)
+        self.assertIn('Repair grub-pc first', result.stderr)
+        self.assertNotIn('UNEXPECTED_', result.stderr)
+        self.assertFalse((self.base/'apt-events').exists())
+        self.assert_no_node()
+
+    def test_only_missing_packages_installed_and_rechecked(self):
+        result=self.shell(self.trixie()+'''
+grub_state='deinstall ok config-files'
+apt-get(){ echo "$*" >> "$BASE/apt-events";if [[ $1 == install ]];then touch "$BASE/nft-ready";fi; }
+install_node_dependencies''')
+        self.assertNotIn('grub-pc', result.stderr)
+        events=(self.base/'apt-events').read_text().splitlines()
+        self.assertEqual(len(events), 2)
+        self.assertTrue(events[0].endswith(' update'))
+        self.assertEqual(events[1], 'install -y nftables')
+
+    def test_apt_success_with_missing_files_is_not_ready(self):
+        result=self.shell(self.trixie()+'''
+grub_state='install ok installed'
+touch "$BASE/nft-ready"
+node_ca_ready(){ return 1; }
+command(){ if [[ $* == '-v nft' ]];then return 1;fi;builtin command "$@"; }
+apt-get(){ echo "$*" >> "$BASE/apt-events"; }
+install_node_dependencies''', ok=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('install -y ca-certificates nftables', (self.base/'apt-events').read_text())
+        self.assertIn('still unavailable', result.stderr)
+
+    def test_grub_error_during_apt_is_fatal_even_with_fetch_errors(self):
+        for retry in (0,1):
+            result=self.shell(self.trixie()+'''
+grub_state='install ok installed'
+: > "$BASE/apt-events"
+apt-get(){
+ [[ $1 == install ]] || return 0
+ echo "$*" >> "$BASE/apt-events"
+ echo "Failed to fetch package 404 Not Found"
+ if [[ '''+str(retry)+''' == 0 || $* == *No-Cache* ]];then
+  echo 'You must correct your GRUB install devices before proceeding:'
+  echo 'dpkg: error processing package grub-pc (--configure):'
+ fi
+ return 100
+}
+apt_install nftables''', ok=False)
+            self.assertEqual(result.returncode, 100)
+            self.assertIn('correct your GRUB', result.stdout)
+            self.assertIn('dpkg --audit', result.stderr)
+            self.assertEqual(len((self.base/'apt-events').read_text().splitlines()), retry+1)
+
     def test_dependency_failure_has_context_without_partial_node_files(self):
-        code = self.install_mocks()+'''apt_install(){ echo 'E: lock-frontend held';return 100; }
+        code = self.install_mocks()+'''node_ca_ready(){ return 1; }
+apt_install(){ echo 'E: lock-frontend held';return 100; }
 download_binary(){ echo UNEXPECTED_DOWNLOAD;return 1; }
 install_protocol 1'''
         result = self.shell(code, input='y\n\n\n', ok=False)
