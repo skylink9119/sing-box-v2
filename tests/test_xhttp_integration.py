@@ -124,6 +124,17 @@ xhttp_guided_install'''
         self.assertEqual(archives[0].stat().st_mode&0o777,0o600)
         self.assertFalse((self.root/'systemd/skybyte-sb-xhttp.service').exists())
 
+    def test_xhttp_lock_check_uses_same_tools_as_core_setup(self):
+        for missing in (False, True):
+            code=self.mocks()+'''install_check_engine(){ echo "CHECK $*" >&2;return 1; }
+'''
+            if missing:
+                code+='command(){ if [[ $* == "-v ss" ]];then return 1;fi;builtin command "$@"; }\n'
+            result=self.shell(code+'xhttp_guided_install',input='Auto XHTTP\nn\nn\nn\ny\n',ok=False)
+            self.assertIn('--phase environment',result.stderr)
+            self.assertEqual('--dependencies-ready' in result.stderr, not missing)
+            self.assertNotIn('UNEXPECTED_APT',result.stdout)
+
     def test_failed_latest_lookup_does_not_install_a_core_or_a_node(self):
         code=self.mocks()+'''apt_install(){ :; };ss(){ :; };xhttp_latest(){ return 1; };xhttp_guided_install'''
         r=self.shell(code,input='Auto XHTTP\nn\nn\nn\ny\n',ok=False)

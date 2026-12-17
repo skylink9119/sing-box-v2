@@ -20,7 +20,9 @@
 
 ---
 
-# SKYBYTE Manager v3.1.1
+# SKYBYTE Manager v3.1.2
+
+**v3.1.2** 节点安装前会先核对依赖。依赖齐全时，其他任务持有 APT/DPKG 锁只会触发提醒，其他检查仍会执行。需要补装依赖时，请等待持锁任务结束后重试，切勿删除锁文件。安装失败时菜单只显示一次通用错误提示。
 
 **v3.1.1** 安装节点前会核对依赖包、命令和 CA 证书。依赖齐全时跳过 APT，即使 Debian 13 的 `grub-pc` 配置未完成也可继续检查节点。依赖缺失且 `grub-pc` 配置异常时会停止并提示缺少的包。脚本不会修复引导盘。请运行 `dpkg --audit` 检查系统，确认启动方式和引导盘后再处理 GRUB，修复前请勿重启。
 
@@ -142,13 +144,13 @@ bash singbox-v2.sh --check-port VPS_IP_OR_DOMAIN 443
 
 <!-- SKYBYTE_INSTALL_COMMAND_START -->
 ```bash
-(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.1.1/bootstrap.sh' -o "$f"; printf '%s  %s\n' '0df7d020af8192080402bd87e6b8aaa93c9079067378537a0294b4209406d967' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
+(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.1.2/bootstrap.sh' -o "$f"; printf '%s  %s\n' 'e3b42f18bffb6ae4defe1a0f95c2d073f7111411e63fb727a6b1077e2c64238a' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
 ```
 <!-- SKYBYTE_INSTALL_COMMAND_END -->
 
 详细的系统检查、错误提示和临时文件清理由 [`bootstrap.sh`](bootstrap.sh) 处理。安装或下载失败会停止，并保留后续语言选择和菜单输入。缺少 `curl` 时，需要可用的 APT 软件源。
 
-上述命令固定下载 v3.1.1 的引导文件，先核对 SHA-256，再运行。对应版本的 GitHub Release 资产发布后才能使用。请从可信来源复制完整命令。发布前可以在源码目录运行 `python3 scripts/build.py --check` 检查构建。
+上述命令固定下载 v3.1.2 的引导文件，先核对 SHA-256，再运行。对应版本的 GitHub Release 资产发布后才能使用。请从可信来源复制完整命令。发布前可以在源码目录运行 `python3 scripts/build.py --check` 检查构建。
 
 </details>
 

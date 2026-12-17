@@ -29,9 +29,14 @@ xhttp_command() (
 # @include modules/xhttp_automatic.sh
  helper(){ xhttp_backend "$@"; }
  # Parent lib/packages.sh already provides apt_refresh/apt_install with Bullseye archive support.
+ xhttp_dependencies_ready(){
+  local dependency
+  for dependency in curl openssl ss flock;do command -v "$dependency" >/dev/null || return 1;done
+ }
  install_environment_check(){
   local args=(--project xray --language "$LANGUAGE" --phase environment --os-release "$OS_RELEASE")
   [[ ${1:-} == xhttp-tls ]] || args+=(--reality)
+  if xhttp_dependencies_ready;then args+=(--dependencies-ready);fi
   report_output install_check_engine "${args[@]}" --paths "$SKYBYTE_XRAY_DIR" "$SKYBYTE_XRAY_LIB" "${TMPDIR:-/tmp}"
  }
  install_port_check(){ report_output install_check_engine --project xray --language "$LANGUAGE" --phase ports --listen "$2" --tcp-port "$1"; }
@@ -41,9 +46,7 @@ xhttp_command() (
   report_output reality_engine --project xray --language "$LANGUAGE" --target "$2" --sni "$1"
  }
  ensure_binary(){
-  local dependency missing=false
-  for dependency in curl openssl ss flock;do command -v "$dependency" >/dev/null || missing=true;done
-  [[ $missing != true ]] || apt_install --no-install-recommends curl ca-certificates openssl iproute2 util-linux || return 1
+  xhttp_dependencies_ready || apt_install --no-install-recommends curl ca-certificates openssl iproute2 util-linux || return 1
   helper guard && lib_guard || return 1
   if [[ ! -x $SKYBYTE_XRAY_BINARY ]];then
    local candidate asset

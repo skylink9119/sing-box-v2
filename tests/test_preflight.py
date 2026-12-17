@@ -124,6 +124,27 @@ class PreflightTests(unittest.TestCase):
             child.communicate('x', timeout=5)
         self.assertEqual(checks.package_locks([path]), ([], []))
 
+    def test_busy_locks_warn_only_when_dependencies_are_confirmed(self):
+        release = self.root / 'os-release'
+        release.write_text('ID=debian\n')
+        busy = ['/var/lib/dpkg/lock-frontend', '/var/lib/dpkg/lock', '/var/cache/apt/archives/lock']
+        for project in ('sing-box', 'xray'):
+            for ready, root, expected in ((False, True, 1), (True, True, 0), (True, False, 1)):
+                with self.subTest(project=project, ready=ready, root=root), contextlib.ExitStack() as stack:
+                    stack.enter_context(mock.patch.object(checks.os, 'geteuid', return_value=0 if root else 1000))
+                    stack.enter_context(mock.patch.object(checks.platform, 'system', return_value='Linux'))
+                    stack.enter_context(mock.patch.object(checks.platform, 'machine', return_value='x86_64'))
+                    stack.enter_context(mock.patch.object(checks.Path, 'is_dir', return_value=True))
+                    stack.enter_context(mock.patch.object(checks, 'package_locks', return_value=(busy, [])))
+                    stack.enter_context(mock.patch.object(checks.shutil, 'which', return_value='/usr/bin/tool'))
+                    output = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                    args = ['--project', project, '--phase', 'environment', '--os-release', str(release)]
+                    status = checks.main(args + (['--dependencies-ready'] if ready else []))
+                    self.assertEqual(status, expected)
+                    self.assertIn(('[提醒]' if ready else '[失败]') + ' APT/DPKG', output.getvalue())
+                    for path in busy:
+                        self.assertIn(path, output.getvalue())
+
     def test_package_symlinks_are_not_followed(self):
         target = self.root/'target'
         target.write_text('preserve')

@@ -17,10 +17,18 @@ node_dependency_ready(){
  esac
  for tool in "$@";do command -v "$tool" >/dev/null || return 1;done
 }
-install_node_dependencies(){
+NODE_PACKAGES=(curl openssl ca-certificates python3 iproute2 util-linux nftables procps)
+node_dependencies_ready(){
  local package
- local -a packages=(curl openssl ca-certificates python3 iproute2 util-linux nftables procps) missing_deps=()
- for package in "${packages[@]}";do
+ for package in "${NODE_PACKAGES[@]}";do
+  node_dependency_ready "$package" || return 1
+ done
+}
+install_node_dependencies(){
+ # Check again here: packages can change while the user answers prompts.
+ local package
+ local -a missing_deps=()
+ for package in "${NODE_PACKAGES[@]}";do
   node_dependency_ready "$package" || missing_deps+=("$package")
  done
  if (( ! ${#missing_deps[@]} ));then
@@ -30,7 +38,7 @@ install_node_dependencies(){
  fi
  say "需要安装或修复的依赖 ${missing_deps[*]}" "Dependencies to install or repair: ${missing_deps[*]}"
  apt_install "${missing_deps[@]}" || return 1
- for package in "${packages[@]}";do
+ for package in "${NODE_PACKAGES[@]}";do
   node_dependency_ready "$package" || { err "$(L '安装后依赖仍不可用，请检查软件包和文件。' 'Dependency still unavailable after installation. Check package and files.') $package";return 1; }
  done
 }

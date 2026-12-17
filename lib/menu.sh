@@ -180,10 +180,12 @@ run_menu_action(){
  MENU_ACTION_STATUS=1
  if ! flock -n 9;then err "$(L '其他管理任务正在运行，请稍后重试' 'Another management task is running; retry shortly')";return 0;fi
  set +e
- ( set -Eeuo pipefail; trap action_failed ERR; "$@" )
+ # Report once at the menu boundary, even if nested subshells failed.
+ ( set -Eeuo pipefail; "$@" )
  MENU_ACTION_STATUS=$?
  set -e
  flock -u 9
+ if (( MENU_ACTION_STATUS != 0 ));then action_failed;fi
  if [[ -n ${SKYBYTE_SESSION_FILE:-} && -s $SKYBYTE_SESSION_FILE ]];then IFS= read -r SKYBYTE_ASSET_DIR < "$SKYBYTE_SESSION_FILE";export SKYBYTE_ASSET_DIR;fi
  load_language
 }

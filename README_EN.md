@@ -20,7 +20,9 @@
 
 ---
 
-# SKYBYTE Manager v3.1.1
+# SKYBYTE Manager v3.1.2
+
+**v3.1.2** checks node dependencies before deciding whether a busy APT/DPKG lock blocks setup. When the dependencies are ready, the lock produces a warning and other checks continue. If packages are needed, wait for the other task to finish and retry. Never delete lock files. The menu reports a failed operation only once.
 
 **v3.1.1** checks packages, commands and CA certificates before node setup. If all dependencies are ready, setup skips APT and continues even if Debian 13 has an incomplete `grub-pc` configuration. If dependencies are missing and GRUB configuration is incomplete, setup lists the affected packages and stops. The script does not repair the bootloader. Run `dpkg --audit` and confirm the boot mode and boot disk before repairing GRUB. Avoid rebooting until the repair is complete.
 
@@ -142,13 +144,13 @@ This command installs curl and CA certificates through APT if curl is missing.
 
 <!-- SKYBYTE_INSTALL_COMMAND_START -->
 ```bash
-(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.1.1/bootstrap.sh' -o "$f"; printf '%s  %s\n' '0df7d020af8192080402bd87e6b8aaa93c9079067378537a0294b4209406d967' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
+(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.1.2/bootstrap.sh' -o "$f"; printf '%s  %s\n' 'e3b42f18bffb6ae4defe1a0f95c2d073f7111411e63fb727a6b1077e2c64238a' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
 ```
 <!-- SKYBYTE_INSTALL_COMMAND_END -->
 
 [`bootstrap.sh`](bootstrap.sh) handles detailed system checks, error messages and temporary-file cleanup. Installation or download failure stops execution, while input remains available for the language prompt and menus. Working APT repositories are required when curl is missing.
 
-The command targets the exact v3.1.1 GitHub release and checks the SHA-256 digest of its bootstrap before running it. It becomes usable once the release assets are published. Obtain it from a trusted copy of this README. To review an unpublished build, check out the source and run `python3 scripts/build.py --check`.
+The command targets the exact v3.1.2 GitHub release and checks the SHA-256 digest of its bootstrap before running it. It becomes usable once the release assets are published. Obtain it from a trusted copy of this README. To review an unpublished build, check out the source and run `python3 scripts/build.py --check`.
 
 </details>
 

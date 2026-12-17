@@ -77,7 +77,7 @@ def package_locks(paths):
     return busy, unknown
 
 
-def environment(report, project, os_release='/etc/os-release', paths=(), reality=False):
+def environment(report, project, os_release='/etc/os-release', paths=(), reality=False, dependencies_ready=False):
     report.add('pass' if os.geteuid() == 0 else 'fail', '运行权限', 'Privileges',
                'root' if os.geteuid() == 0 else '请以 root 账户运行',
                'root' if os.geteuid() == 0 else 'Run as root')
@@ -107,7 +107,11 @@ def environment(report, project, os_release='/etc/os-release', paths=(), reality
                    'Target checks supported' if ssl.HAS_TLSv1_3 else 'Upgrade system Python/OpenSSL for TLS 1.3 target checks')
     busy, unknown = package_locks(['/var/lib/dpkg/lock-frontend', '/var/lib/dpkg/lock',
                                    '/var/lib/apt/lists/lock', '/var/cache/apt/archives/lock'])
-    if busy:
+    if busy and dependencies_ready:
+        report.add('warn', 'APT/DPKG 锁', 'APT/DPKG locks',
+                   '节点依赖已就绪，可继续检测。以下锁正在使用，请等待其他任务完成后再安装额外软件包，勿删除锁文件。' + ' '.join(busy),
+                   'Node dependencies are ready. Checks can continue. Wait for other tasks before installing extra packages. Do not delete lock files. ' + ', '.join(busy))
+    elif busy:
         report.add('fail', 'APT/DPKG 锁', 'APT/DPKG locks',
                    '其他软件安装任务正在占用：' + ', '.join(busy) + '；等待任务完成后重试，请勿删除锁文件。',
                    'Another package task holds: ' + ', '.join(busy) + '; wait for it to finish. Do not delete lock files.')
@@ -282,6 +286,7 @@ def main(argv=None):
     parser.add_argument('--os-release', default='/etc/os-release')
     parser.add_argument('--paths', nargs='*', default=[])
     parser.add_argument('--reality', action='store_true')
+    parser.add_argument('--dependencies-ready', action='store_true')
     parser.add_argument('--listen', choices=('0.0.0.0', '::', '127.0.0.1', '::1'), default='0.0.0.0')
     parser.add_argument('--tcp-port', type=int)
     parser.add_argument('--udp-port', type=int)
@@ -292,7 +297,7 @@ def main(argv=None):
     report = Report(options.language in ('en', 'en_US'))
     try:
         if options.phase == 'environment':
-            environment(report, options.project, options.os_release, options.paths, options.reality)
+            environment(report, options.project, options.os_release, options.paths, options.reality, options.dependencies_ready)
         elif options.phase == 'ports':
             ports(report, options.listen, options.tcp_port, options.udp_port,
                   options.managed_hy2 if options.project == 'sing-box' else None)

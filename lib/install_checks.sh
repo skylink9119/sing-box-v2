@@ -5,6 +5,7 @@ PY_INSTALL_CHECKS
 install_environment_check(){
  local options=(--project sing-box --language "${LANGUAGE_CHOICE:-zh_CN}" --phase environment --os-release "$OS_RELEASE")
  [[ ${1:-1} == 2 ]] || options+=(--reality)
+ if node_dependencies_ready;then options+=(--dependencies-ready);fi
  report_output install_check_engine "${options[@]}" --paths "$BASE" "$(dirname "$BIN")" "${TMPDIR:-/tmp}"
 }
 install_port_check(){

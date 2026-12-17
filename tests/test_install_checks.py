@@ -83,6 +83,37 @@ dpkg(){ echo UNEXPECTED_DPKG >&2;return 1; }
 grub-install(){ echo UNEXPECTED_GRUB >&2;return 1; }
 '''
 
+    def test_lock_preflight_checks_packages_tools_and_ca_before_skipping_apt(self):
+        code=self.trixie()+'''
+install_check_engine(){ echo "CHECK $*"; }
+install_environment_check 1
+touch "$BASE/nft-ready"
+install_environment_check 1
+node_ca_ready(){ return 1; }
+install_environment_check 1
+node_ca_ready(){ :; }
+command(){ if [[ $* == '-v nft' ]];then return 1;fi;builtin command "$@"; }
+install_environment_check 1'''
+        result=self.shell(code)
+        checks=[line for line in result.stdout.splitlines() if line.startswith('CHECK ')]
+        self.assertEqual(['--dependencies-ready' in line for line in checks], [False, True, False, False])
+        self.assertFalse((self.base/'apt-events').exists())
+        self.assert_no_node()
+
+    def test_dependencies_rechecked_if_a_package_disappears_after_preflight(self):
+        code=self.trixie()+'''
+touch "$BASE/nft-ready"
+install_check_engine(){ echo "CHECK $*"; }
+install_environment_check 1
+rm "$BASE/nft-ready"
+install_node_dependencies'''
+        result=self.shell(code, ok=False)
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn('--dependencies-ready', result.stdout)
+        self.assertIn('Repair grub-pc first', result.stderr)
+        self.assertFalse((self.base/'apt-events').exists())
+        self.assert_no_node()
+
     def test_trixie_ready_skips_apt_and_warns_without_reconfiguring_grub(self):
         result=self.shell(self.trixie()+'''
 touch "$BASE/nft-ready"

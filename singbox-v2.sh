@@ -8,7 +8,7 @@
 set -Eeuo pipefail
 umask 077
 SCRIPT_PATH="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/$(basename -- "${BASH_SOURCE[0]}")"
-MANAGER_VERSION=3.1.1
+MANAGER_VERSION=3.1.2
 CORE_RECOMMENDED=1.14.4
 BASE=/etc/singbox-v2
 CONF=/etc/sing-box/config.json
@@ -1445,10 +1445,18 @@ node_dependency_ready(){
  esac
  for tool in "$@";do command -v "$tool" >/dev/null || return 1;done
 }
-install_node_dependencies(){
+NODE_PACKAGES=(curl openssl ca-certificates python3 iproute2 util-linux nftables procps)
+node_dependencies_ready(){
  local package
- local -a packages=(curl openssl ca-certificates python3 iproute2 util-linux nftables procps) missing_deps=()
- for package in "${packages[@]}";do
+ for package in "${NODE_PACKAGES[@]}";do
+  node_dependency_ready "$package" || return 1
+ done
+}
+install_node_dependencies(){
+ # Check again here: packages can change while the user answers prompts.
+ local package
+ local -a missing_deps=()
+ for package in "${NODE_PACKAGES[@]}";do
   node_dependency_ready "$package" || missing_deps+=("$package")
  done
  if (( ! ${#missing_deps[@]} ));then
@@ -1458,7 +1466,7 @@ install_node_dependencies(){
  fi
  say "需要安装或修复的依赖 ${missing_deps[*]}" "Dependencies to install or repair: ${missing_deps[*]}"
  apt_install "${missing_deps[@]}" || return 1
- for package in "${packages[@]}";do
+ for package in "${NODE_PACKAGES[@]}";do
   node_dependency_ready "$package" || { err "$(L '安装后依赖仍不可用，请检查软件包和文件。' 'Dependency still unavailable after installation. Check package and files.') $package";return 1; }
  done
 }
@@ -5907,7 +5915,7 @@ def package_locks(paths):
     return busy, unknown
 
 
-def environment(report, project, os_release='/etc/os-release', paths=(), reality=False):
+def environment(report, project, os_release='/etc/os-release', paths=(), reality=False, dependencies_ready=False):
     report.add('pass' if os.geteuid() == 0 else 'fail', '运行权限', 'Privileges',
                'root' if os.geteuid() == 0 else '请以 root 账户运行',
                'root' if os.geteuid() == 0 else 'Run as root')
@@ -5937,7 +5945,11 @@ def environment(report, project, os_release='/etc/os-release', paths=(), reality
                    'Target checks supported' if ssl.HAS_TLSv1_3 else 'Upgrade system Python/OpenSSL for TLS 1.3 target checks')
     busy, unknown = package_locks(['/var/lib/dpkg/lock-frontend', '/var/lib/dpkg/lock',
                                    '/var/lib/apt/lists/lock', '/var/cache/apt/archives/lock'])
-    if busy:
+    if busy and dependencies_ready:
+        report.add('warn', 'APT/DPKG 锁', 'APT/DPKG locks',
+                   '节点依赖已就绪，可继续检测。以下锁正在使用，请等待其他任务完成后再安装额外软件包，勿删除锁文件。' + ' '.join(busy),
+                   'Node dependencies are ready. Checks can continue. Wait for other tasks before installing extra packages. Do not delete lock files. ' + ', '.join(busy))
+    elif busy:
         report.add('fail', 'APT/DPKG 锁', 'APT/DPKG locks',
                    '其他软件安装任务正在占用：' + ', '.join(busy) + '；等待任务完成后重试，请勿删除锁文件。',
                    'Another package task holds: ' + ', '.join(busy) + '; wait for it to finish. Do not delete lock files.')
@@ -6112,6 +6124,7 @@ def main(argv=None):
     parser.add_argument('--os-release', default='/etc/os-release')
     parser.add_argument('--paths', nargs='*', default=[])
     parser.add_argument('--reality', action='store_true')
+    parser.add_argument('--dependencies-ready', action='store_true')
     parser.add_argument('--listen', choices=('0.0.0.0', '::', '127.0.0.1', '::1'), default='0.0.0.0')
     parser.add_argument('--tcp-port', type=int)
     parser.add_argument('--udp-port', type=int)
@@ -6122,7 +6135,7 @@ def main(argv=None):
     report = Report(options.language in ('en', 'en_US'))
     try:
         if options.phase == 'environment':
-            environment(report, options.project, options.os_release, options.paths, options.reality)
+            environment(report, options.project, options.os_release, options.paths, options.reality, options.dependencies_ready)
         elif options.phase == 'ports':
             ports(report, options.listen, options.tcp_port, options.udp_port,
                   options.managed_hy2 if options.project == 'sing-box' else None)
@@ -6142,6 +6155,7 @@ PY_INSTALL_CHECKS
 install_environment_check(){
  local options=(--project sing-box --language "${LANGUAGE_CHOICE:-zh_CN}" --phase environment --os-release "$OS_RELEASE")
  [[ ${1:-1} == 2 ]] || options+=(--reality)
+ if node_dependencies_ready;then options+=(--dependencies-ready);fi
  report_output install_check_engine "${options[@]}" --paths "$BASE" "$(dirname "$BIN")" "${TMPDIR:-/tmp}"
 }
 install_port_check(){
@@ -12629,9 +12643,14 @@ xhttp_install_automatic(){
 }
  helper(){ xhttp_backend "$@"; }
  # Parent lib/packages.sh already provides apt_refresh/apt_install with Bullseye archive support.
+ xhttp_dependencies_ready(){
+  local dependency
+  for dependency in curl openssl ss flock;do command -v "$dependency" >/dev/null || return 1;done
+ }
  install_environment_check(){
   local args=(--project xray --language "$LANGUAGE" --phase environment --os-release "$OS_RELEASE")
   [[ ${1:-} == xhttp-tls ]] || args+=(--reality)
+  if xhttp_dependencies_ready;then args+=(--dependencies-ready);fi
   report_output install_check_engine "${args[@]}" --paths "$SKYBYTE_XRAY_DIR" "$SKYBYTE_XRAY_LIB" "${TMPDIR:-/tmp}"
  }
  install_port_check(){ report_output install_check_engine --project xray --language "$LANGUAGE" --phase ports --listen "$2" --tcp-port "$1"; }
@@ -12641,9 +12660,7 @@ xhttp_install_automatic(){
   report_output reality_engine --project xray --language "$LANGUAGE" --target "$2" --sni "$1"
  }
  ensure_binary(){
-  local dependency missing=false
-  for dependency in curl openssl ss flock;do command -v "$dependency" >/dev/null || missing=true;done
-  [[ $missing != true ]] || apt_install --no-install-recommends curl ca-certificates openssl iproute2 util-linux || return 1
+  xhttp_dependencies_ready || apt_install --no-install-recommends curl ca-certificates openssl iproute2 util-linux || return 1
   helper guard && lib_guard || return 1
   if [[ ! -x $SKYBYTE_XRAY_BINARY ]];then
    local candidate asset
@@ -13022,10 +13039,12 @@ run_menu_action(){
  MENU_ACTION_STATUS=1
  if ! flock -n 9;then err "$(L '其他管理任务正在运行，请稍后重试' 'Another management task is running; retry shortly')";return 0;fi
  set +e
- ( set -Eeuo pipefail; trap action_failed ERR; "$@" )
+ # Report once at the menu boundary, even if nested subshells failed.
+ ( set -Eeuo pipefail; "$@" )
  MENU_ACTION_STATUS=$?
  set -e
  flock -u 9
+ if (( MENU_ACTION_STATUS != 0 ));then action_failed;fi
  if [[ -n ${SKYBYTE_SESSION_FILE:-} && -s $SKYBYTE_SESSION_FILE ]];then IFS= read -r SKYBYTE_ASSET_DIR < "$SKYBYTE_SESSION_FILE";export SKYBYTE_ASSET_DIR;fi
  load_language
 }

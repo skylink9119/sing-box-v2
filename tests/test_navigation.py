@@ -48,6 +48,15 @@ main'''
         self.assertNotIn('UFW --force disable', result.stdout)
         self.assertEqual(result.stdout.count('SKYBYTE Manager v'), 2)
 
+    def test_nested_action_reports_failure_once_and_keeps_exit_code(self):
+        code=self.mocks()+'''nested_check() ( ( exit 7 );echo MUST_NOT_RUN; )
+run_menu_action nested_check
+echo "STATUS=$MENU_ACTION_STATUS LOCK=$held"'''
+        result=self.shell(code)
+        self.assertIn('STATUS=7 LOCK=0',result.stdout)
+        self.assertNotIn('MUST_NOT_RUN',result.stdout)
+        self.assertEqual(result.stderr.count('Operation failed'),1)
+
     def test_category_stays_open_for_multiple_operations(self):
         result = self.shell(self.mocks()+'''resource_info(){ echo RESOURCES; }
 main''', input='d\n7\n3\n7\n0\nq\n')
