@@ -1,11 +1,8 @@
 # lib/subscription.sh — build-time module; assembled by scripts/build.py.
 # @include lib/subscription_exports.sh
+# @include lib/qr.sh
 shadowrocket_qr(){
  check_owned || return 1
- if ! command -v qrencode >/dev/null; then
-  say '安装二维码工具 qrencode...' 'Installing qrencode...'
-  apt_install qrencode || return 1
- fi
  if [[ ${1:-} != --reuse ]]; then exports >/dev/null || return 1; fi
  warn "$(L '二维码包含节点凭据，请勿公开。HY2 自签名节点仍需配置信任证书。' 'QR codes contain node credentials; keep them private. Self-signed HY2 still requires certificate trust.')"
  local link name rows count=0
@@ -22,7 +19,7 @@ PY_QR_ROWS
   printf '%s\n' '----------------------------------------------'
   printf '%s%s%s\n' "$YELLOW" "$name" "$RESET"
   # Feed credentials via stdin; keep the QR high-contrast for phone cameras.
-  printf '%s' "$link" | qrencode -t ANSIUTF8 -m 2 || return 1
+  printf '%s' "$link" | terminal_qr || return 1
   count=$((count+1))
  done <<< "$rows"
  printf '%s\n' '----------------------------------------------'

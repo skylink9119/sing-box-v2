@@ -15,11 +15,7 @@ show_nodes(){
 }
 qr_nodes(){
  helper guard || return 1
- if ! command -v qrencode >/dev/null; then
-  confirm '安装本地二维码工具？' 'Install local QR utility?' || return 0
-  apt_refresh && apt-get install -y qrencode || return 1
- fi
  local uri
- while IFS= read -r uri; do [[ -z $uri ]] || { separator; printf '%s' "$uri" | qrencode -t ANSIUTF8 || return 1; }; done < "$SKYBYTE_XRAY_DIR/nodes.txt" || return 1
+ while IFS= read -r uri; do [[ -z $uri ]] || { separator; printf '%s' "$uri" | terminal_qr || return 1; }; done < "$SKYBYTE_XRAY_DIR/nodes.txt" || return 1
  warn 'XHTTP 扫码需要客户端本身支持 XHTTP；二维码不改变兼容性。' 'XHTTP QR import requires an XHTTP-capable client.'
 }

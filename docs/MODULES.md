@@ -78,3 +78,9 @@ available for development/tests; the VPS receives the same standalone Bash layou
 自动配套部署：`modules/deployment.sh` 编排二维码工具、BBR、UFW 与 HY2 跳跃；`src/deployment_checks.py` 只读检查既有规则。新安装在节点事务提交后再进入此可选流程，失败不撤销已安装节点。
 
 前置安装向导：`modules/wizard.sh` 只收集协议、名称和配套选项并显示默认计划；确认前不安装、不写节点文件。确认后调用既有安装事务，提交后由 `deployment_apply_selected` 执行所选步骤。手动安装通过 a → 9 保留。
+
+### 离线二维码
+
+`lib/qr.sh` 接收标准输入并优先调用现有的 `qrencode`。没有该命令时，`src/terminal_qr.py` 通过文件描述符 3 读取原始链接字节，用上下半格字符在终端绘制二维码，四周保留四个模块的空白边界。生成过程不调用包管理器、在线接口或临时图片文件。
+
+`src/qrcodegen.py` 来自 [Project Nayuki QR Code generator v1.8.0](https://github.com/nayuki/QR-Code-generator/blob/720f62bddb7226106071d4728c292cb1df519ceb/python/qrcodegen.py)，遵循 MIT 许可证。上游原文件 SHA-256 为 `b089855caf16185c61421ea4927c1b213cf9468940d71fa8ab11ef83662dcc84`，仓库副本只清理了行尾空白。版权与许可声明随生成的管理脚本分发。

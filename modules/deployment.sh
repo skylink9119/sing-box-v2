@@ -107,7 +107,7 @@ PY_HOP_RANGE
 automatic_setup(){
  need_root
  check_owned || return 1
- say '自动配置：安装 UFW/二维码工具、启用 BBR + FQ、放行 SSH 与节点端口后启用 UFW；HY2 自动配置 IPv4 端口跳跃。' 'Automatic setup: install UFW/qrencode, enable BBR + FQ, allow SSH/node ports and enable UFW; configure IPv4 hopping for HY2.'
+ say '自动配置：安装 UFW、检查离线二维码、启用 BBR + FQ、放行 SSH 与节点端口后启用 UFW；HY2 自动配置 IPv4 端口跳跃。' 'Automatic setup: install UFW, check offline QR support, enable BBR + FQ, allow SSH/node ports and enable UFW; configure IPv4 hopping for HY2.'
  say 'BBR 作用于 TCP，不直接改变 HY2 的 UDP 拥塞控制。云防火墙仍需在服务商处放行。' 'BBR affects TCP, not HY2 UDP congestion control. Provider firewall rules still need checking.'
  detect_ssh_ports || return 1
  confirm "$(L '按以上计划自动配置？' 'Apply this automatic setup plan?')" || return 0
@@ -123,16 +123,16 @@ deployment_apply_selected(){
  [[ $selected_bbr =~ ^[01]$ && $selected_firewall =~ ^[01]$ && $selected_qr =~ ^[01]$ ]] || return 1
  local failed=0 firewall_ready=false hopping_status current_mode=0 packages=()
  if [[ $selected_firewall == 1 ]];then command -v ufw >/dev/null || packages+=(ufw);fi
- if [[ $selected_qr == 1 ]];then command -v qrencode >/dev/null || packages+=(qrencode);fi
  if (( ${#packages[@]} ));then
   if ! apt_install --no-install-recommends "${packages[@]}";then
    err "$(L '[失败] 工具安装未完成，已安装的节点保留' '[FAIL] Tool installation incomplete; installed nodes retained')";failed=1
   fi
  fi
  if [[ $selected_qr == 1 ]];then
-  if command -v qrencode >/dev/null;then report_output say '[通过] 二维码工具已安装；sing-box 用 b → 4，XHTTP 用 b → 11 → 5' '[PASS] qrencode installed; sing-box: b → 4, XHTTP: b → 11 → 5'
-  else err "$(L '[失败] 二维码工具不可用' '[FAIL] qrencode unavailable')";failed=1;fi
- else report_output say '[跳过] 二维码工具' '[SKIP] QR tooling';fi
+  if printf '%s' 'SKYBYTE' | terminal_qr >/dev/null;then
+   report_output say '[通过] 离线二维码可用。sing-box 用 b → 4，XHTTP 用 b → 11 → 5' '[PASS] Offline QR codes ready. Use b → 4 for sing-box or b → 11 → 5 for XHTTP.'
+  else err "$(L '[失败] 离线二维码检查失败，可用 b → 1 查看节点链接' '[FAIL] Offline QR check failed. Use b → 1 for node links.')";failed=1;fi
+ else report_output say '[跳过] 离线二维码检查' '[SKIP] Offline QR check';fi
  if [[ $selected_bbr == 1 ]];then
   if deployment_bbr;then report_output say '[通过] 已开启 BBR + FQ' '[PASS] BBR + FQ enabled'
   else err "$(L '[未完成] BBR 未成功启用，请查看上方原因' '[INCOMPLETE] BBR not enabled; inspect the reason above')";failed=1;fi

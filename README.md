@@ -20,7 +20,9 @@
 
 ---
 
-# SKYBYTE Manager v3.1.2
+# SKYBYTE Manager v3.1.3
+
+**v3.1.3** 内置离线二维码生成。更新后直接用 **b → 4** 查看小火箭节点二维码，XHTTP 用 **b → 11 → 5**。没有 `qrencode` 时自动使用内置 Python 编码器，无需安装软件包或重装节点。
 
 **v3.1.2** 节点安装前会先核对依赖。依赖齐全时，其他任务持有 APT/DPKG 锁只会触发提醒，其他检查仍会执行。需要补装依赖时，请等待持锁任务结束后重试，切勿删除锁文件。安装失败时菜单只显示一次通用错误提示。
 
@@ -144,13 +146,13 @@ bash singbox-v2.sh --check-port VPS_IP_OR_DOMAIN 443
 
 <!-- SKYBYTE_INSTALL_COMMAND_START -->
 ```bash
-(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.1.2/bootstrap.sh' -o "$f"; printf '%s  %s\n' 'e3b42f18bffb6ae4defe1a0f95c2d073f7111411e63fb727a6b1077e2c64238a' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
+(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.1.3/bootstrap.sh' -o "$f"; printf '%s  %s\n' 'c97bd4f5b857079e20ef386ebafefedee94e838ddcd5b83f074346b7475bf085' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
 ```
 <!-- SKYBYTE_INSTALL_COMMAND_END -->
 
 详细的系统检查、错误提示和临时文件清理由 [`bootstrap.sh`](bootstrap.sh) 处理。安装或下载失败会停止，并保留后续语言选择和菜单输入。缺少 `curl` 时，需要可用的 APT 软件源。
 
-上述命令固定下载 v3.1.2 的引导文件，先核对 SHA-256，再运行。对应版本的 GitHub Release 资产发布后才能使用。请从可信来源复制完整命令。发布前可以在源码目录运行 `python3 scripts/build.py --check` 检查构建。
+上述命令固定下载 v3.1.3 的引导文件，先核对 SHA-256，再运行。对应版本的 GitHub Release 资产发布后才能使用。请从可信来源复制完整命令。发布前可以在源码目录运行 `python3 scripts/build.py --check` 检查构建。
 
 </details>
 
@@ -306,7 +308,7 @@ GitHub Actions 在 Ubuntu 24.04 和 Debian 11、12、13 容器执行检查。详
 
 官方资产映射支持 amd64、arm64、armv7、386，不代表所有旧内核或极小内存机器都兼容；cloudflared、sing-box、WARP 网关及配额用户会增加资源占用，请只启用需要的组件并监控内存。配置/备份保留在 `/etc/singbox-v2/`；凭据和私钥不应公开。
 
-菜单 **b → 4** 显示小火箭节点二维码，每个已安装且可导出的节点单独生成，用虚线分隔。使用小火箭扫码导入；缺少工具时安装 Ubuntu/Debian 的 `qrencode` 软件包。链接通过标准输入在本机编码，不保存二维码图片。HY2 自签名仍需配置信任证书，二维码请勿公开。
+菜单 **b → 4** 显示小火箭节点二维码，每个已安装且可导出的节点单独生成，用虚线分隔。使用小火箭扫码导入。优先使用已安装的 `qrencode`，缺少时自动使用内置编码器。链接通过管道在本机编码，不上传、不保存二维码图片。终端宽度不足时请加宽窗口或调小字号后重试。HY2 自签名仍需配置信任证书，二维码请勿公开。
 
 新增小火箭专用链接文件 `shadowrocket-native-nodes.txt` 及 Base64 列表 `shadowrocket-native-subscription.txt`。VLESS 使用 Base64 地址和 remarks/peer/xtls 参数，参考 [Xboard 小火箭导出实现](https://github.com/cedar2025/Xboard/blob/master/app/Protocols/Shadowrocket.php)。菜单 b → 4 使用专用链接生成二维码。原有标准文件保留，HY2 沿用开启验证的链接；专用格式尚未进行小火箭图形客户端实测。
 

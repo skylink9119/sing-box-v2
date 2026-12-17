@@ -1103,7 +1103,9 @@ def startup_overview(root, binary, language="zh"):
         bbr += f" ({algorithm}" + (f" / {qdisc}" if qdisc else "") + ")"
     statuses = []
     for label, tool, unit in components:
-        if not present[tool]:
+        if tool == "qrencode":
+            status = "qrencode" if present[tool] else tr("内置离线编码器", "Built-in offline encoder")
+        elif not present[tool]:
             status = tr("未安装", "Not installed")
         elif tool == "ufw":
             ufw = readings["ufw"]

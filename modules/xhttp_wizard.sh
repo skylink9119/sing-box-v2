@@ -17,7 +17,7 @@ xhttp_guided_install() (
  fi
  wizard_toggle "$(L '是否开启 BBR + FQ？' 'Enable BBR + FQ?')" || return 0;selected_bbr=$WIZARD_CHOICE
  wizard_toggle "$(L '是否安装并开启 UFW 防火墙？' 'Install and enable UFW?')" || return 0;selected_firewall=$WIZARD_CHOICE
- wizard_toggle "$(L '是否安装小火箭二维码工具？' 'Install Shadowrocket QR tooling?')" || return 0;selected_qr=$WIZARD_CHOICE
+ wizard_toggle "$(L '是否检查离线二维码功能？' 'Check offline QR support?')" || return 0;selected_qr=$WIZARD_CHOICE
  say '========== XHTTP 自动部署计划 ==========' '========== Guided XHTTP deployment plan =========='
  say "节点：${XHTTP_NAME}；协议：$XHTTP_KIND" "Node: $XHTTP_NAME; protocol: $XHTTP_KIND"
  say '内核：按需下载官方最新稳定版 Xray；已有 Xray 核心复用，可单独更新。' 'Core: download latest official stable Xray on demand; reuse an existing core, with a separate update option.'
@@ -26,7 +26,7 @@ xhttp_guided_install() (
  else
   say "TCP 2053；证书域名：${XHTTP_SNI}；随机路径；CDN：${XHTTP_CDN}。" "TCP 2053; certificate name: $XHTTP_SNI; random path; CDN: $XHTTP_CDN."
  fi
- say "BBR：$(wizard_selected "$selected_bbr")；UFW：$(wizard_selected "$selected_firewall")；二维码：$(wizard_selected "$selected_qr")" "BBR: $(wizard_selected "$selected_bbr"); UFW: $(wizard_selected "$selected_firewall"); QR: $(wizard_selected "$selected_qr")"
+ say "BBR：$(wizard_selected "$selected_bbr")；UFW：$(wizard_selected "$selected_firewall")；离线二维码检查：$(wizard_selected "$selected_qr")" "BBR: $(wizard_selected "$selected_bbr"); UFW: $(wizard_selected "$selected_firewall"); Offline QR check: $(wizard_selected "$selected_qr")"
  [[ $selected_firewall != 1 ]] || detect_ssh_ports || return 1
  warn "$(L 'TCP 端口必须空闲；若 Reality 已占用 443，请取消并选 b → 11 → 12 自定义安装。XHTTP 不支持 Vision flow；请使用支持 XHTTP 的客户端。' 'The TCP port must be free. If Reality uses 443, cancel and choose b → 11 → 12 for custom installation. XHTTP has no Vision flow and requires a compatible client.')"
  confirm "$(L '按以上计划自动安装 XHTTP？' 'Automatically install XHTTP using this plan?')" || return 0

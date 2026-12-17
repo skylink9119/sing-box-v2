@@ -71,7 +71,7 @@ ss(){ printf '%s\\n' 'tcp LISTEN 0 128 0.0.0.0:2222 0.0.0.0:*' 'tcp LISTEN 0 128
         self.configure('2');before=(self.config/'config.json').read_bytes()
         result=self.shell('need_root(){ :; };detect_ssh_ports(){ SSH_PORTS=2222; };confirm(){ return 0; };qrencode(){ :; };ufw(){ :; };deployment_bbr(){ return 1; };deployment_firewall(){ return 1; };automatic_setup',ok=False)
         self.assertNotEqual(result.returncode,0)
-        self.assertIn('[PASS] qrencode',result.stdout)
+        self.assertIn('[PASS] Offline QR codes ready',result.stdout)
         self.assertIn('[INCOMPLETE] BBR',result.stderr)
         self.assertIn('[INCOMPLETE] Firewall',result.stderr)
         self.assertEqual(before,(self.config/'config.json').read_bytes())

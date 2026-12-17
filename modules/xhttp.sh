@@ -83,7 +83,6 @@ xhttp_command() (
   show) [[ ! -f $SKYBYTE_XRAY_DIR/state.json ]] || show_nodes;;
   parameters) helper parameters --language "$LANGUAGE";;
   qr) [[ -f $SKYBYTE_XRAY_DIR/nodes.txt ]] || return 1
-      if ! command -v qrencode >/dev/null;then confirm '安装二维码工具？' 'Install QR tooling?' || return 0;apt_install --no-install-recommends qrencode || return 1;fi
       qr_nodes;;
   service) helper guard || return 1;recover || return 1;service_menu "$2";;
   edit) helper guard || return 1;recover || return 1;edit_nodes "$2";;

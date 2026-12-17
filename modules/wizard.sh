@@ -36,7 +36,7 @@ guided_install() (
  WIZARD_NODE_NAME=$(choose_node_name "$suffix") || return 1
  wizard_toggle "$(L '是否开启 BBR + FQ（仅作用于 TCP）？' 'Enable BBR + FQ (TCP only)?')" || return 0;WIZARD_BBR=$WIZARD_CHOICE
  wizard_toggle "$(L '是否安装并开启 UFW 防火墙？' 'Install and enable UFW?')" || return 0;WIZARD_FIREWALL=$WIZARD_CHOICE
- wizard_toggle "$(L '是否安装小火箭二维码工具？' 'Install Shadowrocket QR tooling?')" || return 0;WIZARD_QR=$WIZARD_CHOICE
+ wizard_toggle "$(L '是否检查离线二维码功能？' 'Check offline QR support?')" || return 0;WIZARD_QR=$WIZARD_CHOICE
  case $WIZARD_PROTOCOL in
   1)protocol_label='Reality + Vision';;2)protocol_label=Hysteria2;;3)protocol_label=$(L 'Reality + HY2 双协议' 'Reality + HY2');;
  esac
@@ -53,7 +53,7 @@ guided_install() (
  if [[ $WIZARD_PROTOCOL != 1 ]];then say 'HY2：自动自签证书，客户端须导入并验证；IPv4 跳跃默认 20000–30000/UDP，冲突时跳过并提示。' 'HY2: self-signed certificate requiring client trust; IPv4 hopping defaults to UDP 20000–30000, with conflicts reported.';fi
  say "BBR + FQ：$(wizard_selected "$WIZARD_BBR")" "BBR + FQ: $(wizard_selected "$WIZARD_BBR")"
  say "UFW：$(wizard_selected "$WIZARD_FIREWALL")" "UFW: $(wizard_selected "$WIZARD_FIREWALL")"
- say "二维码工具：$(wizard_selected "$WIZARD_QR")" "QR tool: $(wizard_selected "$WIZARD_QR")"
+ say "离线二维码检查：$(wizard_selected "$WIZARD_QR")" "Offline QR check: $(wizard_selected "$WIZARD_QR")"
  if [[ $WIZARD_FIREWALL == 1 ]];then detect_ssh_ports || return 1;fi
  say '需要修改端口、连接地址、证书或握手网站，请取消后选 a → 6 自定义安装。' 'For custom ports, address, certificates or Reality target, cancel and choose a → 6.'
  confirm "$(L '同意声明并按以上计划开始自动安装？' 'Accept the notice and install using this plan?')" || return 0

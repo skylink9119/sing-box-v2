@@ -72,7 +72,7 @@ sub_menu(){
    say '11. HAProxy TCP 透传' '11. HAProxy TCP passthrough'
    say '12. Reality 握手网站检测' '12. Reality handshake target checks'
    say '13. IPv6 备用入口' '13. IPv6 backup entry'
-   say '14. 一键配置 BBR / 防火墙 / 二维码工具' '14. Set up BBR / firewall / QR tools'
+   say '14. 一键配置 BBR / 防火墙及检查离线二维码' '14. Set up BBR / firewall and check offline QR codes'
    ;;
   5)
    say ' 1. 手动更新 sing-box' ' 1. Update sing-box'
