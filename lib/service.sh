@@ -1,30 +1,51 @@
 # lib/service.sh — build-time module; assembled by scripts/build.py.
-download_binary(){
- local version=$1 target=$2 arch tmp asset sum
+# Keep progress on stderr so callers can still capture paths and version strings.
+core_fetch(){
+ local url=$1 output=$2 seconds=$3 rc
+ local -a options=(-q -fSL --connect-timeout 8 --max-time "$seconds" --speed-limit 1024 --speed-time 15 --proto '=https' --proto-redir '=https')
+ if [[ -t 2 && $output == *.tar.gz ]];then options+=(--progress-bar);else options+=(-s);fi
+ if curl "${options[@]}" "$url" -o "$output";then return 0;else rc=$?;fi
+ case $rc in
+  6|7|18|28|35|52|55|56|92)
+   warn "$(L "下载中断或超时（curl ${rc}），改用 IPv4 重试一次……" "Transfer failed (curl $rc), retrying once over IPv4…")" >&2
+   rm -f -- "$output" || return 1
+   if curl "${options[@]}" -4 "$url" -o "$output";then return 0;else rc=$?;fi;;
+ esac
+ err "$(L "下载失败（curl ${rc}），请检查 GitHub API、发布文件下载网络和磁盘空间。" "Download failed (curl $rc). Check access to the GitHub API and release assets, and available disk space.")"
+ return 1
+}
+download_binary() (
+ local version=$1 target=$2 manifest=${3:-} arch tmp asset sum
  [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
  arch=$(rescue_engine arch "$(uname -m)" sing-box) || return 1
  if [[ -n ${SKYBYTE_ASSET_DIR:-} ]];then rescue_engine asset "$SKYBYTE_ASSET_DIR" sing-box "$version" "$(uname -m)" "$target";return $?;fi
  tmp=$(mktemp -d) || return 1
+ trap 'rm -rf -- "$tmp"' EXIT
  asset="sing-box-$version-linux-$arch.tar.gz"
- if ! curl -q -fsSL --connect-timeout 10 --proto '=https' --proto-redir '=https' --retry 2 --max-time 30 "https://api.github.com/repos/SagerNet/sing-box/releases/tags/v$version" -o "$tmp/release.json"; then rm -rf "$tmp"; return 1; fi
- sum=$(python3 - "$tmp/release.json" "$asset" "$version" <<'PY'
-import json,sys
+ if [[ -z $manifest ]];then
+  say "正在查询官方发布信息 v${version}……" "Checking official release v${version}…" >&2
+  manifest=$tmp/release.json
+  core_fetch "https://api.github.com/repos/SagerNet/sing-box/releases/tags/v$version" "$manifest" 25 || return 1
+ fi
+ sum=$(python3 - "$manifest" "$asset" "$version" <<'PY'
+import json,re,sys
 with open(sys.argv[1]) as f: r=json.load(f)
 if r.get('draft') is not False or r.get('prerelease') is not False or r.get('tag_name')!='v'+sys.argv[3]:
- raise SystemExit('Invalid stable release metadata')
-a=next(a for a in r['assets'] if a['name']==sys.argv[2])
-digest=a.get('digest') or ''
-if not digest.startswith('sha256:'):raise SystemExit('Missing SHA256')
+ raise SystemExit('Invalid stable release metadata / 官方稳定版信息无效')
+assets=[a for a in r.get('assets',[]) if a.get('name')==sys.argv[2]]
+if len(assets)!=1:raise SystemExit('Missing or ambiguous release asset / 未找到唯一匹配的官方安装包')
+digest=assets[0].get('digest') or ''
+if not re.fullmatch('sha256:[a-fA-F0-9]{64}',digest):raise SystemExit('Invalid SHA256 / 官方 SHA-256 摘要无效')
 print(digest.split(':',1)[1])
 PY
- ) || { rm -rf "$tmp"; return 1; }
- if [[ ! $sum =~ ^[a-fA-F0-9]{64}$ ]] ||
-    ! curl -q -fsSL --connect-timeout 10 --proto '=https' --proto-redir '=https' --retry 2 --max-time 180 "https://github.com/SagerNet/sing-box/releases/download/v$version/$asset" -o "$tmp/$asset" ||
-    ! printf '%s  %s\n' "$sum" "$tmp/$asset" | sha256sum -c - >/dev/null; then rm -rf "$tmp"; return 1; fi
- tar -xzf "$tmp/$asset" -C "$tmp" || { rm -rf "$tmp"; return 1; }
+ ) || return 1
+ say "正在下载 ${asset}（连续 15 秒低于 1 KiB/s 将超时，单次最多 180 秒）……" "Downloading $asset (timeout below 1 KiB/s for 15s, up to 180s per attempt)…" >&2
+ core_fetch "https://github.com/SagerNet/sing-box/releases/download/v$version/$asset" "$tmp/$asset" 180 || return 1
+ say '正在校验 SHA-256 并解压内核……' 'Verifying SHA-256 and extracting core…' >&2
+ printf '%s  %s\n' "$sum" "$tmp/$asset" | sha256sum -c - >/dev/null || { err "$(L '内核 SHA-256 校验失败，已拒绝安装。' 'Core SHA-256 verification failed. Installation refused.')";return 1; }
+ tar -xzf "$tmp/$asset" -C "$tmp" "sing-box-$version-linux-$arch/sing-box" || return 1
  command install -m 755 "$tmp/sing-box-$version-linux-$arch/sing-box" "$target"
- local rc=$?; rm -rf "$tmp"; return "$rc"
-}
+)
 setup_service(){ cat >"$SYSTEMD_DIR/sing-box.service" <<EOF
 [Unit]
 Description=sing-box (managed by singbox-v2)
@@ -53,7 +74,9 @@ d=json.load(sys.stdin)
 tag=d.get("tag_name", "")
 if d.get("prerelease") is not False or d.get("draft") is not False or not isinstance(tag,str) or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+",tag):
  raise SystemExit("Invalid stable release metadata / 官方稳定版信息无效")
-print(tag[1:])'
+if sys.argv[1]:
+ with open(sys.argv[1],"w") as f:json.dump(d,f)
+print(tag[1:])' "${1:-}"
 }
 download_install_core(){
  local version
@@ -82,6 +105,7 @@ update(){
 core_restart_group(){
  local unit failed=false
  for unit in "${core_units[@]}";do
+  say "正在处理服务 ${unit}……" "Processing service ${unit}…"
   if [[ $unit == sing-box.service ]];then
    if [[ $origin == scheduled ]];then
     if ! systemctl restart sing-box.service || ! service_healthy;then failed=true;fi
@@ -114,6 +138,12 @@ core_update_finish(){
  rm -rf -- "$stage"
  return "$rc"
 }
+core_config_check(){
+ local rc
+ if timeout -k 5 30 "$1" check -c "$2" </dev/null;then return 0;else rc=$?;fi
+ err "$(L "配置检查失败或超时（${rc}）：${2}，保留原内核。" "Config check failed or timed out ($rc): $2. Previous core retained.")"
+ return 1
+}
 apply_update() (
  local new=$1 origin=${2:-manual} snap='' stage candidate reported unit switched=false complete=false
  local -a core_units=()
@@ -125,15 +155,18 @@ apply_update() (
  trap 'exit 143' TERM
  trap 'exit 129' HUP
  candidate=$stage/candidate
- download_binary "$new" "$candidate" || return 1
+ say "正在准备 sing-box ${new}，暂不切换内核……" "Preparing sing-box $new before switching…"
+ download_binary "$new" "$candidate" "${3:-}" || { err "$(L '未能获取内核，原内核和配置未更改。' 'Could not obtain core. Existing binary and configuration unchanged.')";return 1; }
+ say '正在检查候选内核和托管配置……' 'Checking candidate core and managed configurations…'
  if [[ $origin == scheduled ]];then
-  reported=$("$candidate" version | awk 'NR==1{print $3}') || return 1
+  reported=$(timeout -k 5 15 "$candidate" version | awk 'NR==1{print $3}') || return 1
   [[ $reported == "$new" ]] || { err 'Candidate version mismatch / 候选版本不符';return 1; }
  fi
- if [[ -f $BASE/warp-gateway.json ]];then "$candidate" check -c "$BASE/warp-gateway.json" || return 1;fi
- "$candidate" check -c "$CONF" || return 1
- if [[ -f $BASE/argo-server.json ]];then "$candidate" check -c "$BASE/argo-server.json" || return 1;fi
+ if [[ -f $BASE/warp-gateway.json ]];then core_config_check "$candidate" "$BASE/warp-gateway.json" || return 1;fi
+ core_config_check "$candidate" "$CONF" || return 1
+ if [[ -f $BASE/argo-server.json ]];then core_config_check "$candidate" "$BASE/argo-server.json" || return 1;fi
  if [[ -f $BASE/users.json ]];then users_guard && users_engine validate "$candidate" || return 1;fi
+ say '正在备份当前内核和配置……' 'Backing up the current core and configuration…'
  snap=$(backup) || return 1
  # Keep both sides of the rename on the binary's filesystem.
  command install -m 755 "$snap/sing-box.bin" "$stage/previous" || return 1
@@ -150,6 +183,7 @@ apply_update() (
   if [[ -f $SYSTEMD_DIR/$unit ]] && systemctl is-active --quiet "$unit";then core_units+=("$unit");fi
  done
  chmod 755 "$candidate" || return 1
+ say "正在切换至 $new 并重启服务，连接可能短暂中断……" "Switching to $new and restarting services. Connections may briefly drop…"
  switched=true
  mv -f -- "$candidate" "$BIN" || return 1
  core_restart_group apply || return 1

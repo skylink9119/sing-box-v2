@@ -20,7 +20,9 @@
 
 ---
 
-# SKYBYTE Manager v3.1.3
+# SKYBYTE Manager v3.1.4
+
+**v3.1.4** 修复在线更新内核时长时间没有反馈的问题。通过 **f → 1 → 2** 更新时只查询一次最新稳定版。确认后显示下载进度、校验、备份和服务切换步骤。下载连续 15 秒低于 1 KiB/s 会超时，遇到超时或连接中断时改用 IPv4 重试一次。下载、摘要校验或配置检查失败会保留原内核。
 
 **v3.1.3** 内置离线二维码生成。更新后直接用 **b → 4** 查看小火箭节点二维码，XHTTP 用 **b → 11 → 5**。没有 `qrencode` 时自动使用内置 Python 编码器，无需安装软件包或重装节点。
 
@@ -146,13 +148,13 @@ bash singbox-v2.sh --check-port VPS_IP_OR_DOMAIN 443
 
 <!-- SKYBYTE_INSTALL_COMMAND_START -->
 ```bash
-(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.1.3/bootstrap.sh' -o "$f"; printf '%s  %s\n' 'c97bd4f5b857079e20ef386ebafefedee94e838ddcd5b83f074346b7475bf085' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
+(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.1.4/bootstrap.sh' -o "$f"; printf '%s  %s\n' '560bedfaa54ba17d8032c1914b4232c32e33ea1305ddb11f1de5cd54c6c55844' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
 ```
 <!-- SKYBYTE_INSTALL_COMMAND_END -->
 
 详细的系统检查、错误提示和临时文件清理由 [`bootstrap.sh`](bootstrap.sh) 处理。安装或下载失败会停止，并保留后续语言选择和菜单输入。缺少 `curl` 时，需要可用的 APT 软件源。
 
-上述命令固定下载 v3.1.3 的引导文件，先核对 SHA-256，再运行。对应版本的 GitHub Release 资产发布后才能使用。请从可信来源复制完整命令。发布前可以在源码目录运行 `python3 scripts/build.py --check` 检查构建。
+上述命令固定下载 v3.1.4 的引导文件，先核对 SHA-256，再运行。对应版本的 GitHub Release 资产发布后才能使用。请从可信来源复制完整命令。发布前可以在源码目录运行 `python3 scripts/build.py --check` 检查构建。
 
 </details>
 

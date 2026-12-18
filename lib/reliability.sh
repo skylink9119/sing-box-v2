@@ -39,9 +39,9 @@ PY_INSTALL_CLEAN
  fi
  rm -rf "$stage"
 }
-core_versions(){
+core_versions() (
  check_owned || return 1
- local choice version current
+ local choice version current manifest=""
  current=$("$BIN" version | awk 'NR==1{print $3}') || return 1
  # --menu renders only; a numeric argument executes one selected operation.
  if [[ $# == 0 || $1 == --menu ]]; then
@@ -58,12 +58,18 @@ core_versions(){
  else
   choice=$1
  fi
- case $choice in 1) version=$CORE_RECOMMENDED;; 2) version=$(latest) || return 1;; 3) prompt_read "$(L '版本号（例如 1.14.3）：' 'Version (e.g. 1.14.3): ')" version || return 0;; 0) return 0;; *) return 1;; esac
+ case $choice in 1) version=$CORE_RECOMMENDED;;
+ 2)
+  say '正在查询官方最新稳定版……' 'Checking the latest official stable release…'
+  manifest=$(mktemp) || return 1
+  trap 'rm -f -- "$manifest"' EXIT
+  version=$(latest "$manifest") || { err "$(L '最新稳定版查询失败，请检查 GitHub API 访问。' 'Latest release lookup failed. Check GitHub API access.')";return 1; };;
+ 3) prompt_read "$(L '版本号（例如 1.14.3）：' 'Version (e.g. 1.14.3): ')" version || return 0;; 0) return 0;; *) return 1;; esac
  [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
  [[ $version != "$current" ]] || { ok "$(L '已是所选版本' 'Already on selected version')"; return 0; }
  say '候选内核必须能检查全部托管配置；不自动重写配置。降级可能不兼容。' 'Candidate core must validate every managed config; configs are not rewritten. Downgrades may be incompatible.'
- confirm "$(L "切换内核 $current → ${version}？" "Switch core $current → $version?")" || return 0; apply_update "$version"
-}
+ confirm "$(L "切换内核 $current → ${version}？" "Switch core $current → $version?")" || return 0; apply_update "$version" manual "$manifest"
+)
 backup_engine(){
  python3 - "$BASE" "$BACKUP" "$CONF" "$BIN" "$@" <<'PY_BACKUP'
 # @include backup.py

@@ -20,7 +20,9 @@
 
 ---
 
-# SKYBYTE Manager v3.1.3
+# SKYBYTE Manager v3.1.4
+
+**v3.1.4** shows progress during online core updates. **f → 1 → 2** looks up the latest stable release once, then reports download, verification, backup and service changes. Transfers time out below 1 KiB/s for 15 seconds. A timeout or connection interruption triggers one retry over IPv4. Failed downloads, digest checks and configuration checks leave the installed core in place.
 
 **v3.1.3** adds offline QR generation. Open **b → 4** for Shadowrocket or **b → 11 → 5** for XHTTP. If `qrencode` is missing, the built-in Python encoder works without installing packages or reinstalling nodes.
 
@@ -146,13 +148,13 @@ This command installs curl and CA certificates through APT if curl is missing.
 
 <!-- SKYBYTE_INSTALL_COMMAND_START -->
 ```bash
-(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.1.3/bootstrap.sh' -o "$f"; printf '%s  %s\n' 'c97bd4f5b857079e20ef386ebafefedee94e838ddcd5b83f074346b7475bf085' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
+(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.1.4/bootstrap.sh' -o "$f"; printf '%s  %s\n' '560bedfaa54ba17d8032c1914b4232c32e33ea1305ddb11f1de5cd54c6c55844' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
 ```
 <!-- SKYBYTE_INSTALL_COMMAND_END -->
 
 [`bootstrap.sh`](bootstrap.sh) handles detailed system checks, error messages and temporary-file cleanup. Installation or download failure stops execution, while input remains available for the language prompt and menus. Working APT repositories are required when curl is missing.
 
-The command targets the exact v3.1.3 GitHub release and checks the SHA-256 digest of its bootstrap before running it. It becomes usable once the release assets are published. Obtain it from a trusted copy of this README. To review an unpublished build, check out the source and run `python3 scripts/build.py --check`.
+The command targets the exact v3.1.4 GitHub release and checks the SHA-256 digest of its bootstrap before running it. It becomes usable once the release assets are published. Obtain it from a trusted copy of this README. To review an unpublished build, check out the source and run `python3 scripts/build.py --check`.
 
 </details>
 
