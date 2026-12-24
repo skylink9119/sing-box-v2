@@ -68,6 +68,60 @@ class ProxyTest(unittest.TestCase):
                     dict(self.parse('socks5'),network='udp')):
             with self.assertRaises(ValueError):warp.relay_normalize(bad)
 
+    def test_terminal_wrappers_and_delimiters_preserve_password(self):
+        expected=self.parse()
+        for text in ('  '+self.line, '\ufeff'+self.line, '\x1b[200~'+self.line+'\x1b[201~',
+                     '^[[200~'+self.line+'^[[201~',self.line.replace(':','：',3),
+                     'http://'+self.line, '  proxy.example : 44445 : test-user :'+self.secret):
+            self.assertEqual(self.parse('http',text),expected)
+        with self.assertRaises(warp.ProxyInputError):self.parse('http','\x1b[200~'+self.line)
+
+    def test_curl_template_and_separate_password(self):
+        username='brd-customer-example-zone-isp-country-us'
+        template=r'curl --proxy brd.superproxy.io:44445 --proxy-user '+username+r':[replace with password] "https\://geo.brdtest.com/welcome.txt?product=isp&method=native"'
+        pw=self.root/'password'
+        pw.write_text(self.secret+'\n')
+        expected=self.parse('http','brd.superproxy.io:44445:'+username+':'+self.secret)
+        for protocol,text in [('http',template),('bright',username),
+                              ('http','brd.superproxy.io:44445:'+username),
+                              ('http','brd.superproxy.io:44445:'+username+':')]:
+            with self.assertRaises(warp.ProxyNeedsPassword):self.parse(protocol,text)
+            self.assertEqual(warp.proxy_import(self.source,protocol,pw),expected)
+        with self.assertRaises(warp.ProxyInputError):self.parse('bright','proxy.example:123:other:secret')
+
+    def test_curl_is_data_and_ignores_target(self):
+        for kind in ('http','https','socks5'):
+            expected=self.parse(kind)
+            text="curl -i -x "+kind+"://proxy.example:44445 -U 'test-user:"+self.secret+"' https://example.org"
+            with patch.object(warp.subprocess,'run',side_effect=AssertionError('must not execute curl')):
+                self.assertEqual(self.parse(kind,text),expected)
+        literal='$(touch-NOT-A-COMMAND):$HOME'
+        self.assertEqual(self.parse('http',"curl --proxy=proxy.example:81 --proxy-user='u:"+literal+"'")['password'],literal)
+        for text in ('curl --proxy proxy.example:80', 'curl -x x:1 -x y:2 -U u:secret',
+                     'curl -x https://x:1 -U u:secret', 'curl -x x:1 -U "unclosed',
+                     'curl -x x:1 -U u:p ; echo hello','curl -x x:1 -U u:p --config /tmp/file'):
+            with self.assertRaises(warp.ProxyInputError):self.parse('http',text)
+
+    def test_specific_errors_do_not_print_credentials(self):
+        def command(out):
+            return subprocess.run([sys.executable,str(ROOT/'src/warp.py'),str(self.root),str(self.conf),
+                                   'sing-box','relay_proxy',str(self.source),str(out),'http'],
+                                  capture_output=True,timeout=10)
+        for line,reason in [('bad host:443:user:privatevalue',b'hostname'),
+                            ('proxy.example:99999:user:privatevalue',b'port'),
+                            ('proxy.example:80::privatevalue',b'username'),
+                            ('privatevalue',b'host:port')]:
+            self.source.write_text(line)
+            result=command(self.root/'profile')
+            self.assertEqual(result.returncode,4)
+            self.assertIn(reason,result.stderr)
+            self.assertNotIn(b'privatevalue',result.stderr+result.stdout)
+        self.source.write_text(self.line)
+        result=command(self.root/'missing'/'profile')
+        self.assertEqual(result.returncode,1)
+        self.assertIn(b'I/O failed',result.stderr)
+        self.assertNotIn(b'abc:secret',result.stderr+result.stdout)
+
     def test_route_modes_and_restore(self):
         for kind in ('http','https','socks5'):
             d=self.parse(kind)
@@ -136,7 +190,18 @@ relay_menu 7
         menu('1\n'+self.line+'\n0\n')
         menu('2\n'+self.line+'\n1\nn\n')
         menu('1\nbad:abc:secret\n',False)
+        menu('4\nbrd-customer-example-zone-isp\n\n')
+        menu('1\nbad:abc:secret\n\n')
         self.assertFalse(out.exists())
+        name='brd-customer-example-zone-isp'
+        for data in ['4\n'+name,
+                     '1\nbad:abc:secret\nbrd.superproxy.io:44445:'+name,
+                     '1\ncurl --proxy brd.superproxy.io:44445 --proxy-user '+name+':[replace with password] https://example.org']:
+            log=menu(data+'\n'+self.secret+'\n1\ny\n')
+            self.assertNotIn(name,log)
+            self.assertIn('brd.superproxy.io:44445',log)
+            self.assertEqual(warp.relay_profile(out),self.parse('http','brd.superproxy.io:44445:'+name+':'+self.secret))
+            out.unlink()
         for choice,kind in enumerate(('http','https','socks5'),1):
             log=menu(str(choice)+'\n'+self.line+'\n2\nexample.org\ny\n')
             self.assertIn('mode=restricted domains=example.org',log)

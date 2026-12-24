@@ -49,27 +49,7 @@ def proxy_normalize(d):
     d['tag']='skybyte-relay'
     return d
 
-def proxy_import(source,protocol):
-    p=Path(source)
-    if protocol not in ('http','https','socks5') or p.is_symlink() or not p.is_file() or p.stat().st_size>8192:
-        raise ValueError('Invalid proxy source')
-    # Split only the first three delimiters. Passwords are literal, not URL-encoded.
-    text=p.read_text(encoding='utf-8')
-    if text.endswith('\n'):text=text[:-1]
-    if text.startswith('['):
-        host,sep,tail=text[1:].partition(']:')
-        if not sep or ':' not in host:raise ValueError('Use [IPv6]:port:user:password')
-        host=str(ipaddress.IPv6Address(host))
-        port,user,password=tail.split(':',2)
-    else:
-        host,port,user,password=text.split(':',3)
-    if not re.fullmatch('[0-9]{1,5}',port):raise ValueError('Invalid proxy port')
-    d=dict(type='http',server=host,server_port=int(port),username=user,password=password)
-    if protocol=='https':
-        d['tls']=dict(enabled=True,server_name=host.lower(),insecure=False)
-    elif protocol=='socks5':
-        d.update(type='socks',version='5',network='tcp')
-    return proxy_normalize(d)
+# @include warp_proxy.py
 
 def relay_normalize(outbound):
     if not isinstance(outbound,dict):raise ValueError('Expected one relay outbound')

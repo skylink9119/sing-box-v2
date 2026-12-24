@@ -24,30 +24,57 @@ relay_switch(){
 }
 relay_proxy_prepare() (
  set +x
- local stage=$1 choice protocol line
+ local stage=$1 choice protocol line password rc attempt label
  prompt_options '1. HTTP（含 Bright Data 的 HTTP 接入）
 2. HTTPS（验证代理服务器证书）
 3. SOCKS5
+4. Bright Data（仅用户名和密码，HTTP brd.superproxy.io:44445）
 0. 返回' '1. HTTP (including Bright Data HTTP endpoints)
 2. HTTPS (verify the proxy certificate)
 3. SOCKS5
+4. Bright Data (username and password only, HTTP brd.superproxy.io:44445)
 0. Back'
  prompt_read '> ' choice || return 2
  case $choice in
-  1) protocol=http;; 2) protocol=https;; 3) protocol=socks5;; 0) return 2;;
+  1) protocol=http;; 2) protocol=https;; 3) protocol=socks5;; 4) protocol=bright;; 0) return 2;;
   *) err "$(L '无效协议' 'Invalid protocol')";return 1;;
  esac
  if [[ $protocol != https ]];then
   warn "$(L '到代理的认证信息未加密。若服务商支持 HTTPS 代理，请优先选择 HTTPS。' 'Proxy authentication is unencrypted. Prefer HTTPS if supported by the provider.')"
  fi
- say '粘贴一行，IPv6 用 [地址]。密码可含冒号。输入时屏幕不会显示字符。' 'Paste one line. Use [address] for IPv6. Colons in passwords are allowed. Input is hidden.'
- IFS= prompt_read 'host:port:username:password > ' line secret || return 2
- echo
- [[ -n $line ]] || return 2
- printf '%s\n' "$line" > "$stage/source" || return 1
- unset line
- warp_engine relay_proxy "$stage/source" "$stage/profile.json" "$protocol" || return 1
- rm -f -- "$stage/source" || return 1
+ if [[ $protocol == bright ]];then
+  label=$(L 'Bright Data 用户名 > ' 'Bright Data username > ')
+  say '只粘贴完整用户名，下一步单独输入密码。输入隐藏，空行取消。' 'Paste only your full username, then enter your password. Hidden input. Empty line cancels.'
+ else
+  label='host:port:username:password / curl > '
+  say '粘贴 host:port:username:password 或单行 curl 示例。也可省略密码，随后单独输入。IPv6 地址用 [] 包围。' 'Paste host:port:username:password or a one-line curl example. Omit the password to enter it separately. Use [IPv6].'
+  say '仅读取代理参数，不执行命令。输入隐藏，空行取消。' 'Only proxy fields are read. No command is executed. Hidden input. Empty line cancels.'
+ fi
+ for attempt in 1 2 3;do
+  if ! IFS= prompt_read "$label" line secret;then
+   if (( attempt > 1 ));then return 1;fi
+   return 2
+  fi
+  echo
+  [[ -n $line ]] || return 2
+  printf '%s\n' "$line" > "$stage/source" || return 1
+  unset line
+  rc=0
+  warp_engine relay_proxy "$stage/source" "$stage/profile.json" "$protocol" || rc=$?
+  if (( rc == 3 ));then
+   IFS= prompt_read "$(L '代理密码（隐藏，空行取消）> ' 'Proxy password (hidden, empty cancels) > ')" password secret || return 2
+   echo
+   [[ -n $password ]] || return 2
+   printf '%s\n' "$password" > "$stage/password" || return 1
+   unset password
+   rc=0
+   warp_engine relay_proxy "$stage/source" "$stage/profile.json" "$protocol" "$stage/password" || rc=$?
+  fi
+  rm -f -- "$stage/source" "$stage/password" || return 1
+  if (( rc == 0 ));then break;fi
+  if (( rc != 4 || attempt == 3 ));then return 1;fi
+  say '请重新输入，直接回车取消。' 'Try again or press Enter to cancel.'
+ done
  say '此代理仅转发 TCP。匹配的 UDP 将被拒绝，不自动直连。' 'This proxy forwards TCP only. Matching UDP is rejected without direct fallback.'
 )
 relay_import_menu() (
@@ -96,7 +123,9 @@ relay_help(){
 Residential landing / VPS relay — usage guide
 
 For a commercial proxy choose 7, select HTTP, HTTPS or SOCKS5 and paste
-host:port:username:password. Use [IPv6] for an IPv6 address. Choose global or
+host:port:username:password or a single curl line with --proxy and --proxy-user.
+For Bright Data HTTP on brd.superproxy.io:44445, choose 7 → 4 and enter only
+the full username, then the password. Use [IPv6] for an IPv6 address. Choose global or
 selected domains and confirm to test before applying. Only HTTPS encrypts
 proxy authentication. All three forward TCP only. Matching UDP is rejected.
 For a second VPS, follow the node instructions below.
@@ -158,6 +187,8 @@ RELAY_HELP_EN
 住宅落地 / VPS 中转 — 使用说明
 
 购买的代理请选 7，选择 HTTP、HTTPS 或 SOCKS5，粘贴 host:port:username:password。
+也可粘贴含 --proxy 和 --proxy-user 的单行 curl 示例，缺少密码时按提示补充。
+使用 Bright Data 的 brd.superproxy.io:44445 HTTP 入口时，选 7 → 4，分别输入完整用户名和密码。
 IPv6 地址用 [] 包围。选择全局或指定域名，确认后先测试再应用。
 仅 HTTPS 加密代理认证信息。三种代理均只转发 TCP，匹配的 UDP 将被拒绝。
 使用第二台 VPS 时，按下方节点说明操作。
@@ -229,14 +260,14 @@ relay_menu() (
 4. 恢复直连
 5. 删除已保存的落地凭据
 6. 使用说明
-7. 粘贴代理（HTTP / HTTPS / SOCKS5）
+7. 粘贴代理（HTTP / HTTPS / SOCKS5 / Bright Data）
 0. 返回' '1. Import / replace landing
 2. Test landing
 3. Global relay
 4. Restore direct
 5. Remove saved landing credentials
 6. Usage guide
-7. Paste proxy (HTTP / HTTPS / SOCKS5)
+7. Paste proxy (HTTP / HTTPS / SOCKS5 / Bright Data)
 0. Back'
  [[ ${1:-} != --menu ]] || return 0
  prompt_read '> ' choice || return 0

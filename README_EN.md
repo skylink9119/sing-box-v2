@@ -20,7 +20,9 @@
 
 ---
 
-# SKYBYTE Manager v3.1.5
+# SKYBYTE Manager v3.1.6
+
+**v3.1.6** improves proxy imports. Run `sb` and choose **f → 4** to update. For Bright Data HTTP, open **d → 10 → 7 → 4** and enter your username and password separately. The generic protocol options also accept one-line curl examples.
 
 **v3.1.5** adds HTTP, HTTPS and SOCKS5 upstreams in **d → 10 → 7**. Select a protocol, paste `host:port:username:password` and choose global or selected-domain routing. All three forward TCP only. For existing nodes, run `sb` and select **f → 4** to update the manager.
 
@@ -150,13 +152,13 @@ This command installs curl and CA certificates through APT if curl is missing.
 
 <!-- SKYBYTE_INSTALL_COMMAND_START -->
 ```bash
-(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.1.5/bootstrap.sh' -o "$f"; printf '%s  %s\n' '193b2a5510549e316e54e6c8849975bacdde84fccd96fea7d860ab87df955c24' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
+(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.1.6/bootstrap.sh' -o "$f"; printf '%s  %s\n' '3cdd32df40b2964b93dfb0d1e12a46b5d9e885543102ee48300aed1f3202616e' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
 ```
 <!-- SKYBYTE_INSTALL_COMMAND_END -->
 
 [`bootstrap.sh`](bootstrap.sh) handles detailed system checks, error messages and temporary-file cleanup. Installation or download failure stops execution, while input remains available for the language prompt and menus. Working APT repositories are required when curl is missing.
 
-The command targets the exact v3.1.5 GitHub release and checks the SHA-256 digest of its bootstrap before running it. Obtain it from a trusted copy of this README. To review an unpublished build, check out the source and run `python3 scripts/build.py --check`.
+The command targets the exact v3.1.6 GitHub release and checks the SHA-256 digest of its bootstrap before running it. Obtain it from a trusted copy of this README. To review an unpublished build, check out the source and run `python3 scripts/build.py --check`.
 
 </details>
 
@@ -511,6 +513,10 @@ Standard VLESS/HY2 and this project's native Shadowrocket Reality links are supp
 Controls include connection tests, global relay, direct restoration and deletion of saved landing credentials. **Landing failures do not automatically fall back to the entry VPS exit.** In selected-domain mode, unmatched traffic stays direct by choice. Explicit direct restoration exposes the entry VPS egress IP. Relay and WARP are alternative policies: selecting one replaces the other's active routing. Relay and WARP cannot be chained.
 
 ### HTTP, HTTPS and SOCKS5 upstream proxies
+
+**Bright Data shortcut** For HTTP on `brd.superproxy.io:44445`, open **d → 10 → 7 → 4**. Paste the full username including any zone or country suffix, then enter the password separately. Use a generic protocol option for other hosts, ports or HTTPS.
+
+**Generic input** Select HTTP, HTTPS or SOCKS5 in **d → 10 → 7**. You can also paste `host:port:username` or a single curl line with `--proxy` and `--proxy-user`. An absent password or `[replace with password]` prompts for a separate hidden password. The manager extracts proxy fields without executing the command or visiting its example URL. Review the protocol, host and port before confirming. Retry invalid input or submit an empty line to cancel.
 
 With a managed node installed, open **d → 10 → 7**, choose the protocol and paste host:port:username:password. Enclose IPv6 addresses in brackets. Passwords may contain colons. Select global or selected-domain routing and confirm. The proxy must allow the Cloudflare HTTPS egress check. Failed probes keep the previous configuration. Only HTTPS encrypts proxy authentication and verifies the proxy certificate. All three modes reject matching UDP. Credentials are stored in private server configs, routing state and backups. Restore direct routing with 4 and remove the saved profile with 5. Keep earlier backups private.
 

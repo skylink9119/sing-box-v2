@@ -20,7 +20,9 @@
 
 ---
 
-# SKYBYTE Manager v3.1.5
+# SKYBYTE Manager v3.1.6
+
+**v3.1.6** 改进代理导入。运行 `sb`，选择 **f → 4** 更新。使用 Bright Data 的 HTTP 入口时，进入 **d → 10 → 7 → 4**，分两次输入用户名和密码。原有代理菜单也能识别单行 curl 示例。
 
 **v3.1.5** 在 **d → 10 → 7** 新增 HTTP、HTTPS 和 SOCKS5 代理。选择协议，粘贴 `host:port:username:password`，再选择全局或指定域名。三种代理均仅转发 TCP。已有节点可运行 `sb`，通过 **f → 4** 更新管理脚本。
 
@@ -150,13 +152,13 @@ bash singbox-v2.sh --check-port VPS_IP_OR_DOMAIN 443
 
 <!-- SKYBYTE_INSTALL_COMMAND_START -->
 ```bash
-(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.1.5/bootstrap.sh' -o "$f"; printf '%s  %s\n' '193b2a5510549e316e54e6c8849975bacdde84fccd96fea7d860ab87df955c24' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
+(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.1.6/bootstrap.sh' -o "$f"; printf '%s  %s\n' '3cdd32df40b2964b93dfb0d1e12a46b5d9e885543102ee48300aed1f3202616e' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
 ```
 <!-- SKYBYTE_INSTALL_COMMAND_END -->
 
 详细的系统检查、错误提示和临时文件清理由 [`bootstrap.sh`](bootstrap.sh) 处理。安装或下载失败会停止，并保留后续语言选择和菜单输入。缺少 `curl` 时，需要可用的 APT 软件源。
 
-上述命令固定下载 v3.1.5 的引导文件，先核对 SHA-256，再运行。请从可信来源复制完整命令。发布前可以在源码目录运行 `python3 scripts/build.py --check` 检查构建。
+上述命令固定下载 v3.1.6 的引导文件，先核对 SHA-256，再运行。请从可信来源复制完整命令。发布前可以在源码目录运行 `python3 scripts/build.py --check` 检查构建。
 
 </details>
 
@@ -513,6 +515,10 @@ openssl x509 -in /root/landing-hy2-ca.pem -noout -fingerprint -sha256
 菜单还提供落地连接测试、全局中转、恢复直连和删除保存的落地凭据。**落地连接失败不会自动切换成中转 VPS 自身出口**；选择指定域名模式时，未匹配流量按设置直连。主动恢复直连后网站会看到中转 VPS 的出口 IP。中转与 WARP 为两种可切换的出站策略，启用其中一种会替换另一种的活动分流；不叠加 WARP。
 
 ### HTTP、HTTPS 与 SOCKS5 代理出口
+
+**Bright Data 快捷输入** 适用于 `brd.superproxy.io:44445` 的 HTTP 代理。在 **d → 10 → 7 → 4** 粘贴完整用户名（保留区域、国家等后缀），回车后单独输入密码。主机、端口不同或使用 HTTPS 时，请选择相应的通用协议入口。
+
+**通用输入** 在 **d → 10 → 7** 选择 HTTP、HTTPS 或 SOCKS5。除了四段格式，也可粘贴 `host:port:username` 或包含 `--proxy` 和 `--proxy-user` 的单行 curl 示例。密码留空或为 `[replace with password]` 时，会提示单独输入密码。脚本仅读取代理参数，不执行命令或访问示例中的网址。请在确认前核对显示的协议、主机和端口。输入错误可重试，空行取消。
 
 已安装托管节点时，在 **d → 10 → 7** 选择协议，再粘贴一行 host:port:username:password。IPv6 地址写作 [2001:db8::1]。密码可以含冒号，按原文输入。选择全局或指定域名后确认。代理需允许访问 Cloudflare 的 HTTPS 出口检测地址，检测失败保留原配置。只有 HTTPS 会加密代理认证并校验证书。三种出口均仅转发 TCP，匹配的 UDP 被拒绝。凭据存放在服务器配置、路由状态和私有备份中。选 4 恢复直连后可选 5 删除当前凭据，旧备份仍需保密。
 

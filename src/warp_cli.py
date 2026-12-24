@@ -8,7 +8,19 @@ if __name__=='__main__':
     elif action.startswith('relay_'):
         try:
             if action=='relay_prepare':atomic(args[1],{'owner':RELAY_OWNER,'schema':1,'outbound':relay_import(args[0],args[2])})
-            elif action=='relay_proxy':atomic(args[1],{'owner':RELAY_OWNER,'schema':1,'outbound':proxy_import(args[0],args[2])})
+            elif action=='relay_proxy':
+                try:
+                    r=proxy_import(args[0],args[2],args[3] if len(args)>3 else None)
+                    atomic(args[1],{'owner':RELAY_OWNER,'schema':1,'outbound':r})
+                except ProxyNeedsPassword:
+                    raise SystemExit(3) from None
+                except ProxyInputError as exc:
+                    print(str(exc),file=sys.stderr)
+                    raise SystemExit(4) from None
+                except OSError:
+                    raise SystemExit('读写临时代理配置失败，请检查权限和磁盘空间 / Private proxy file I/O failed') from None
+                host='['+r['server']+']' if ':' in r['server'] else r['server']
+                print(('HTTP' if args[2]=='bright' else args[2].upper())+' → '+host+':'+str(r['server_port']))
             elif action=='relay_export':
                 s=read_state(base)
                 if not s or 'relay' not in s:raise ValueError('No landing node configured')
@@ -37,7 +49,7 @@ if __name__=='__main__':
                     atomic(base/'warp-state.json',s)
             else:raise ValueError('Unknown relay action')
         except (ValueError,KeyError,TypeError,OSError,subprocess.SubprocessError):
-            if action=='relay_proxy':raise SystemExit('Invalid proxy / 请检查 host:port:username:password，IPv6 地址需用 [] 包围') from None
+            if action=='relay_proxy':raise SystemExit('无法解析代理，请检查输入 / Unable to parse proxy input') from None
             raise SystemExit('Relay operation failed; check protocol fields, trusted certificate and landing connectivity. TLS verification remains required.') from None
     elif action=='restore':restore_routing(base,conf,Path(args[0]),binary)
     elif action=='gateway':gateway(args[0],int(args[1]),base/'warp-gateway.json',binary,args[2] if len(args)>2 else 'auto')
