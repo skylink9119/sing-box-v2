@@ -14209,7 +14209,7 @@ main() (
    ███████║██║  ██╗   ██║   ██████╔╝   ██║      ██║   ███████╗
    ╚══════╝╚═╝  ╚═╝   ╚═╝   ╚═════╝    ╚═╝      ╚═╝   ╚══════╝
                   SKYBYTE Manager v${MANAGER_VERSION}
-                Reality · Hysteria2 · Proxy Edition
+                Reality · Hysteria2 · VPS
 LOGO
   printf '==============================================%s\n' "$RESET"
   schedule_status manager-check banner

@@ -22,7 +22,7 @@
 
 # SKYBYTE Manager v3.1.5
 
-**v3.1.5 development build** adds HTTP, HTTPS and SOCKS5 upstreams in **d → 10 → 7**. Select a protocol, paste `host:port:username:password` and choose global or selected-domain routing. These proxies forward TCP only. The pinned installation command requires matching release assets.
+**v3.1.5** adds HTTP, HTTPS and SOCKS5 upstreams in **d → 10 → 7**. Select a protocol, paste `host:port:username:password` and choose global or selected-domain routing. All three forward TCP only. For existing nodes, run `sb` and select **f → 4** to update the manager.
 
 **v3.1.4** shows progress during online core updates. **f → 1 → 2** looks up the latest stable release once, then reports download, verification, backup and service changes. Transfers time out below 1 KiB/s for 15 seconds. A timeout or connection interruption triggers one retry over IPv4. Failed downloads, digest checks and configuration checks leave the installed core in place.
 
@@ -150,13 +150,13 @@ This command installs curl and CA certificates through APT if curl is missing.
 
 <!-- SKYBYTE_INSTALL_COMMAND_START -->
 ```bash
-(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.1.5/bootstrap.sh' -o "$f"; printf '%s  %s\n' '36a7c85cc242783f5f5c080398ae37467e6506caf89e9487ce7631caa4cdded2' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
+(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.1.5/bootstrap.sh' -o "$f"; printf '%s  %s\n' '68663509eee8dffeae8bd21e8382e7ac4bf8b13039853c1a88c969fd638a6177' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
 ```
 <!-- SKYBYTE_INSTALL_COMMAND_END -->
 
 [`bootstrap.sh`](bootstrap.sh) handles detailed system checks, error messages and temporary-file cleanup. Installation or download failure stops execution, while input remains available for the language prompt and menus. Working APT repositories are required when curl is missing.
 
-The command targets the exact v3.1.5 GitHub release and checks the SHA-256 digest of its bootstrap before running it. It becomes usable once the release assets are published. Obtain it from a trusted copy of this README. To review an unpublished build, check out the source and run `python3 scripts/build.py --check`.
+The command targets the exact v3.1.5 GitHub release and checks the SHA-256 digest of its bootstrap before running it. Obtain it from a trusted copy of this README. To review an unpublished build, check out the source and run `python3 scripts/build.py --check`.
 
 </details>
 

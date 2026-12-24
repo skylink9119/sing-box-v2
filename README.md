@@ -22,7 +22,7 @@
 
 # SKYBYTE Manager v3.1.5
 
-**v3.1.5 开发版** 在 **d → 10 → 7** 新增 HTTP、HTTPS 和 SOCKS5 代理。选择协议并粘贴 `host:port:username:password`，可选择全局或指定域名。仅转发 TCP。下方固定版本安装命令需等待对应版本发布。
+**v3.1.5** 在 **d → 10 → 7** 新增 HTTP、HTTPS 和 SOCKS5 代理。选择协议，粘贴 `host:port:username:password`，再选择全局或指定域名。三种代理均仅转发 TCP。已有节点可运行 `sb`，通过 **f → 4** 更新管理脚本。
 
 **v3.1.4** 修复在线更新内核时长时间没有反馈的问题。通过 **f → 1 → 2** 更新时只查询一次最新稳定版。确认后显示下载进度、校验、备份和服务切换步骤。下载连续 15 秒低于 1 KiB/s 会超时，遇到超时或连接中断时改用 IPv4 重试一次。下载、摘要校验或配置检查失败会保留原内核。
 
@@ -150,13 +150,13 @@ bash singbox-v2.sh --check-port VPS_IP_OR_DOMAIN 443
 
 <!-- SKYBYTE_INSTALL_COMMAND_START -->
 ```bash
-(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.1.5/bootstrap.sh' -o "$f"; printf '%s  %s\n' '36a7c85cc242783f5f5c080398ae37467e6506caf89e9487ce7631caa4cdded2' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
+(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.1.5/bootstrap.sh' -o "$f"; printf '%s  %s\n' '68663509eee8dffeae8bd21e8382e7ac4bf8b13039853c1a88c969fd638a6177' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
 ```
 <!-- SKYBYTE_INSTALL_COMMAND_END -->
 
 详细的系统检查、错误提示和临时文件清理由 [`bootstrap.sh`](bootstrap.sh) 处理。安装或下载失败会停止，并保留后续语言选择和菜单输入。缺少 `curl` 时，需要可用的 APT 软件源。
 
-上述命令固定下载 v3.1.5 的引导文件，先核对 SHA-256，再运行。对应版本的 GitHub Release 资产发布后才能使用。请从可信来源复制完整命令。发布前可以在源码目录运行 `python3 scripts/build.py --check` 检查构建。
+上述命令固定下载 v3.1.5 的引导文件，先核对 SHA-256，再运行。请从可信来源复制完整命令。发布前可以在源码目录运行 `python3 scripts/build.py --check` 检查构建。
 
 </details>
 
