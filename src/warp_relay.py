@@ -20,9 +20,61 @@ def relay_certificate(value,check_expiry=False):
             if result.returncode:raise ValueError('Relay certificate expired or invalid')
     return blocks,fingerprints
 
+def proxy_normalize(d):
+    """Allow only the credentialed TCP upstreams created by the paste menu."""
+    socks=d['type']=='socks'
+    allowed={'type','tag','server','server_port','username','password'}
+    allowed.update(('version','network') if socks else ('tls',))
+    if set(d)-allowed:raise ValueError('Unexpected proxy field')
+    host=d.get('server')
+    if not isinstance(host,str) or '%' in host:raise ValueError('Invalid proxy host')
+    if re.fullmatch(r'[a-zA-Z](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?',host):d['server']=host.lower()
+    else:d['server']=relay_address(host)
+    if type(d.get('server_port')) is not int or not 1<=d['server_port']<=65535:
+        raise ValueError('Invalid proxy port')
+    for name in ('username','password'):
+        value=d.get(name)
+        if (not isinstance(value,str) or not value.strip() or not value.isprintable()
+                or len(value.encode())>(255 if socks else 2048)):
+            raise ValueError('Invalid proxy credentials')
+    if ':' in d['username']:raise ValueError('Invalid proxy username')
+    if socks:
+        if d.get('version')!='5' or d.get('network')!='tcp':raise ValueError('Expected TCP SOCKS5')
+    elif 'tls' in d:
+        tls=d['tls']
+        if (not isinstance(tls,dict) or set(tls)!={'enabled','server_name','insecure'}
+                or tls['enabled'] is not True or tls['insecure'] is not False
+                or tls['server_name']!=d['server']):
+            raise ValueError('HTTPS requires verified proxy TLS')
+    d['tag']='skybyte-relay'
+    return d
+
+def proxy_import(source,protocol):
+    p=Path(source)
+    if protocol not in ('http','https','socks5') or p.is_symlink() or not p.is_file() or p.stat().st_size>8192:
+        raise ValueError('Invalid proxy source')
+    # Split only the first three delimiters. Passwords are literal, not URL-encoded.
+    text=p.read_text(encoding='utf-8')
+    if text.endswith('\n'):text=text[:-1]
+    if text.startswith('['):
+        host,sep,tail=text[1:].partition(']:')
+        if not sep or ':' not in host:raise ValueError('Use [IPv6]:port:user:password')
+        host=str(ipaddress.IPv6Address(host))
+        port,user,password=tail.split(':',2)
+    else:
+        host,port,user,password=text.split(':',3)
+    if not re.fullmatch('[0-9]{1,5}',port):raise ValueError('Invalid proxy port')
+    d=dict(type='http',server=host,server_port=int(port),username=user,password=password)
+    if protocol=='https':
+        d['tls']=dict(enabled=True,server_name=host.lower(),insecure=False)
+    elif protocol=='socks5':
+        d.update(type='socks',version='5',network='tcp')
+    return proxy_normalize(d)
+
 def relay_normalize(outbound):
     if not isinstance(outbound,dict):raise ValueError('Expected one relay outbound')
     d=copy.deepcopy(outbound);kind=d.get('type')
+    if kind in ('http','socks'):return proxy_normalize(d)
     common={'type','tag','server','server_port','tls','network'}
     allowed=common|({'uuid','flow','packet_encoding'} if kind=='vless' else {'password','obfs','up_mbps','down_mbps','server_ports','hop_interval'} if kind=='hysteria2' else set())
     if kind not in ('vless','hysteria2') or set(d)-allowed:raise ValueError('Unsupported relay protocol or fields')
@@ -116,6 +168,7 @@ def relay_import(source,trust=''):
         if pin and (not re.fullmatch('[0-9a-f]{64}',pin) or pin not in fingerprints):raise ValueError('Relay certificate fingerprint mismatch')
         d['tls']['certificate']=blocks
     elif pin:raise ValueError('Pinned HY2 link requires the matching public certificate file')
+    if not isinstance(d,dict) or d.get('type') in ('http','socks'):raise ValueError('Use the proxy paste menu')
     result=relay_normalize(d)
     if result['tls'].get('certificate'):relay_certificate('\n'.join(result['tls']['certificate']),True)
     return result

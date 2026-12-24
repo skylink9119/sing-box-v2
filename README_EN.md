@@ -20,7 +20,9 @@
 
 ---
 
-# SKYBYTE Manager v3.1.4
+# SKYBYTE Manager v3.1.5
+
+**v3.1.5 development build** adds HTTP, HTTPS and SOCKS5 upstreams in **d → 10 → 7**. Select a protocol, paste `host:port:username:password` and choose global or selected-domain routing. These proxies forward TCP only. The pinned installation command requires matching release assets.
 
 **v3.1.4** shows progress during online core updates. **f → 1 → 2** looks up the latest stable release once, then reports download, verification, backup and service changes. Transfers time out below 1 KiB/s for 15 seconds. A timeout or connection interruption triggers one retry over IPv4. Failed downloads, digest checks and configuration checks leave the installed core in place.
 
@@ -148,13 +150,13 @@ This command installs curl and CA certificates through APT if curl is missing.
 
 <!-- SKYBYTE_INSTALL_COMMAND_START -->
 ```bash
-(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.1.4/bootstrap.sh' -o "$f"; printf '%s  %s\n' '560bedfaa54ba17d8032c1914b4232c32e33ea1305ddb11f1de5cd54c6c55844' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
+(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.1.5/bootstrap.sh' -o "$f"; printf '%s  %s\n' '36a7c85cc242783f5f5c080398ae37467e6506caf89e9487ce7631caa4cdded2' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
 ```
 <!-- SKYBYTE_INSTALL_COMMAND_END -->
 
 [`bootstrap.sh`](bootstrap.sh) handles detailed system checks, error messages and temporary-file cleanup. Installation or download failure stops execution, while input remains available for the language prompt and menus. Working APT repositories are required when curl is missing.
 
-The command targets the exact v3.1.4 GitHub release and checks the SHA-256 digest of its bootstrap before running it. It becomes usable once the release assets are published. Obtain it from a trusted copy of this README. To review an unpublished build, check out the source and run `python3 scripts/build.py --check`.
+The command targets the exact v3.1.5 GitHub release and checks the SHA-256 digest of its bootstrap before running it. It becomes usable once the release assets are published. Obtain it from a trusted copy of this README. To review an unpublished build, check out the source and run `python3 scripts/build.py --check`.
 
 </details>
 
@@ -506,7 +508,11 @@ After confirming they match, enter `/root/landing-hy2-ca.pem` at A's certificate
 
 Standard VLESS/HY2 and this project's native Shadowrocket Reality links are supported. A sing-box JSON containing exactly one proxy outbound also works, including embedded public trust material. Remote subscriptions and imported executable directives are not processed. A `pinSHA256` URI requires a matching certificate; insecure TLS options are rejected. Account quotas, expiry and usage remain independently managed on A. B's passwords/UUIDs are not included in client exports or personal subscriptions.
 
-Controls include connection tests, global relay, direct restoration and deletion of saved landing credentials. **Landing failures do not automatically fall back to the entry VPS exit.** In selected-domain mode, unmatched traffic stays direct by choice. Explicit direct restoration exposes the entry VPS egress IP. Relay and WARP are alternative policies: selecting one replaces the other's active routing. This feature does not chain WARP or add a generic SOCKS5/HTTP upstream configuration.
+Controls include connection tests, global relay, direct restoration and deletion of saved landing credentials. **Landing failures do not automatically fall back to the entry VPS exit.** In selected-domain mode, unmatched traffic stays direct by choice. Explicit direct restoration exposes the entry VPS egress IP. Relay and WARP are alternative policies: selecting one replaces the other's active routing. Relay and WARP cannot be chained.
+
+### HTTP, HTTPS and SOCKS5 upstream proxies
+
+With a managed node installed, open **d → 10 → 7**, choose the protocol and paste host:port:username:password. Enclose IPv6 addresses in brackets. Passwords may contain colons. Select global or selected-domain routing and confirm. The proxy must allow the Cloudflare HTTPS egress check. Failed probes keep the previous configuration. Only HTTPS encrypts proxy authentication and verifies the proxy certificate. All three modes reject matching UDP. Credentials are stored in private server configs, routing state and backups. Restore direct routing with 4 and remove the saved profile with 5. Keep earlier backups private.
 
 Existing sing-box cores handle forwarding without an extra public proxy listener or relay daemon. Imports use field allowlists and refuse unknown routing changes and obvious loops back to managed listeners. Private routing state/backups hold landing credentials and embedded public trust material; existing update/restore/uninstall workflows manage them. Verify that DNS aliases, external forwarding or multiple VPS instances cannot create a loop.
 

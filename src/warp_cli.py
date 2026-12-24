@@ -8,6 +8,7 @@ if __name__=='__main__':
     elif action.startswith('relay_'):
         try:
             if action=='relay_prepare':atomic(args[1],{'owner':RELAY_OWNER,'schema':1,'outbound':relay_import(args[0],args[2])})
+            elif action=='relay_proxy':atomic(args[1],{'owner':RELAY_OWNER,'schema':1,'outbound':proxy_import(args[0],args[2])})
             elif action=='relay_export':
                 s=read_state(base)
                 if not s or 'relay' not in s:raise ValueError('No landing node configured')
@@ -21,8 +22,12 @@ if __name__=='__main__':
                 if not s or 'relay' not in s:print('尚未配置落地节点' if zh else 'Relay: not configured')
                 else:
                     r=relay_normalize(s['relay']);mode=s['mode'] if s.get('provider')=='relay' else 'inactive'
-                    print(('中转：' if zh else 'Relay: ')+r['type']+' | '+r['server']+':'+str(r['server_port'])+(' | TLS 验证：开启 | ' if zh else ' | TLS verification: on | ')+({'global':'全局中转','restricted':'指定域名中转','direct':'已恢复直连','inactive':'中转未启用'}[mode] if zh else mode))
-                    for cert in r['tls'].get('certificate',[]):print(('公开证书 SHA256：' if zh else 'Public certificate SHA256: ')+hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert)).hexdigest())
+                    kind={'http':'HTTPS' if 'tls' in r else 'HTTP','socks':'SOCKS5'}.get(r['type'],r['type'])
+                    host='['+r['server']+']' if ':' in r['server'] else r['server']
+                    security=('TLS 验证：开启' if zh else 'TLS verification: on') if 'tls' in r else ('代理认证未加密' if zh else 'Unencrypted proxy authentication')
+                    if r['type'] in ('http','socks'):security+=(' | 仅 TCP' if zh else ' | TCP only')
+                    print(('中转：' if zh else 'Relay: ')+kind+' | '+host+':'+str(r['server_port'])+' | '+security+' | '+({'global':'全局中转','restricted':'指定域名中转','direct':'已恢复直连','inactive':'中转未启用'}[mode] if zh else mode))
+                    for cert in r.get('tls',{}).get('certificate',[]):print(('公开证书 SHA256：' if zh else 'Public certificate SHA256: ')+hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert)).hexdigest())
             elif action=='relay_forget':
                 s=read_state(base)
                 if s and 'relay' in s:
@@ -32,6 +37,7 @@ if __name__=='__main__':
                     atomic(base/'warp-state.json',s)
             else:raise ValueError('Unknown relay action')
         except (ValueError,KeyError,TypeError,OSError,subprocess.SubprocessError):
+            if action=='relay_proxy':raise SystemExit('Invalid proxy / 请检查 host:port:username:password，IPv6 地址需用 [] 包围') from None
             raise SystemExit('Relay operation failed; check protocol fields, trusted certificate and landing connectivity. TLS verification remains required.') from None
     elif action=='restore':restore_routing(base,conf,Path(args[0]),binary)
     elif action=='gateway':gateway(args[0],int(args[1]),base/'warp-gateway.json',binary,args[2] if len(args)>2 else 'auto')

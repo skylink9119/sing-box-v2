@@ -20,7 +20,9 @@
 
 ---
 
-# SKYBYTE Manager v3.1.4
+# SKYBYTE Manager v3.1.5
+
+**v3.1.5 开发版** 在 **d → 10 → 7** 新增 HTTP、HTTPS 和 SOCKS5 代理。选择协议并粘贴 `host:port:username:password`，可选择全局或指定域名。仅转发 TCP。下方固定版本安装命令需等待对应版本发布。
 
 **v3.1.4** 修复在线更新内核时长时间没有反馈的问题。通过 **f → 1 → 2** 更新时只查询一次最新稳定版。确认后显示下载进度、校验、备份和服务切换步骤。下载连续 15 秒低于 1 KiB/s 会超时，遇到超时或连接中断时改用 IPv4 重试一次。下载、摘要校验或配置检查失败会保留原内核。
 
@@ -148,13 +150,13 @@ bash singbox-v2.sh --check-port VPS_IP_OR_DOMAIN 443
 
 <!-- SKYBYTE_INSTALL_COMMAND_START -->
 ```bash
-(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.1.4/bootstrap.sh' -o "$f"; printf '%s  %s\n' '560bedfaa54ba17d8032c1914b4232c32e33ea1305ddb11f1de5cd54c6c55844' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
+(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.1.5/bootstrap.sh' -o "$f"; printf '%s  %s\n' '36a7c85cc242783f5f5c080398ae37467e6506caf89e9487ce7631caa4cdded2' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
 ```
 <!-- SKYBYTE_INSTALL_COMMAND_END -->
 
 详细的系统检查、错误提示和临时文件清理由 [`bootstrap.sh`](bootstrap.sh) 处理。安装或下载失败会停止，并保留后续语言选择和菜单输入。缺少 `curl` 时，需要可用的 APT 软件源。
 
-上述命令固定下载 v3.1.4 的引导文件，先核对 SHA-256，再运行。对应版本的 GitHub Release 资产发布后才能使用。请从可信来源复制完整命令。发布前可以在源码目录运行 `python3 scripts/build.py --check` 检查构建。
+上述命令固定下载 v3.1.5 的引导文件，先核对 SHA-256，再运行。对应版本的 GitHub Release 资产发布后才能使用。请从可信来源复制完整命令。发布前可以在源码目录运行 `python3 scripts/build.py --check` 检查构建。
 
 </details>
 
@@ -508,7 +510,11 @@ openssl x509 -in /root/landing-hy2-ca.pem -noout -fingerprint -sha256
 
 支持标准 VLESS/HY2 链接和本项目的小火箭 Reality 专用链接，也可导入只有一个代理出站的 sing-box JSON，包括内嵌公开证书的 JSON；不读取远程订阅或执行导入文件中的指令。带 `pinSHA256` 的链接必须提供对应证书，拒绝 `insecure=1` 等关闭验证设置。个人用户的配额、有效期和用量仍由 A 的独立账户服务管理，B 的密码/UUID 不写入客户端导出或个人订阅。
 
-菜单还提供落地连接测试、全局中转、恢复直连和删除保存的落地凭据。**落地连接失败不会自动切换成中转 VPS 自身出口**；选择指定域名模式时，未匹配流量按设置直连。主动恢复直连后网站会看到中转 VPS 的出口 IP。中转与 WARP 为两种可切换的出站策略，启用其中一种会替换另一种的活动分流；不叠加 WARP，也不新增通用 SOCKS5/HTTP 前置代理配置。
+菜单还提供落地连接测试、全局中转、恢复直连和删除保存的落地凭据。**落地连接失败不会自动切换成中转 VPS 自身出口**；选择指定域名模式时，未匹配流量按设置直连。主动恢复直连后网站会看到中转 VPS 的出口 IP。中转与 WARP 为两种可切换的出站策略，启用其中一种会替换另一种的活动分流；不叠加 WARP。
+
+### HTTP、HTTPS 与 SOCKS5 代理出口
+
+已安装托管节点时，在 **d → 10 → 7** 选择协议，再粘贴一行 host:port:username:password。IPv6 地址写作 [2001:db8::1]。密码可以含冒号，按原文输入。选择全局或指定域名后确认。代理需允许访问 Cloudflare 的 HTTPS 出口检测地址，检测失败保留原配置。只有 HTTPS 会加密代理认证并校验证书。三种出口均仅转发 TCP，匹配的 UDP 被拒绝。凭据存放在服务器配置、路由状态和私有备份中。选 4 恢复直连后可选 5 删除当前凭据，旧备份仍需保密。
 
 复用现有 sing-box 核心，不新增公网代理监听或独立中转守护进程。导入内容采用字段白名单，不覆盖未知自定义路由；明显指向本 VPS 托管监听端口的回环配置会被拒绝。落地凭据与公开信任证书私密保存在托管路由状态及备份中，更新、恢复和卸载沿用现有管理流程。使用同机域名别名、外部转发或多台 VPS 时，请自行确认没有转发循环。
 

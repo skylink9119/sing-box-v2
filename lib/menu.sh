@@ -68,7 +68,7 @@ sub_menu(){
    say ' 6. VPS 流量统计（vnStat）' ' 6. VPS traffic (vnStat)'
    say ' 7. 进程、内存与负载' ' 7. Processes, memory and load'
    say ' 9. WARP 出站与分流' ' 9. WARP egress and routing'
-   say '10. 住宅落地 / VPS 中转' '10. Residential landing / VPS relay'
+   say '10. 住宅落地 / VPS 中转 / HTTP(S) 与 SOCKS5 代理' '10. Residential landing / VPS relay / HTTP(S) and SOCKS5 proxies'
    say '11. HAProxy TCP 透传' '11. HAProxy TCP passthrough'
    say '12. Reality 握手网站检测' '12. Reality handshake target checks'
    say '13. IPv6 备用入口' '13. IPv6 backup entry'
@@ -249,7 +249,7 @@ main() (
    ███████║██║  ██╗   ██║   ██████╔╝   ██║      ██║   ███████╗
    ╚══════╝╚═╝  ╚═╝   ╚═╝   ╚═════╝    ╚═╝      ╚═╝   ╚══════╝
                   SKYBYTE Manager v${MANAGER_VERSION}
-                Reality · Hysteria2 · VPS
+                Reality · Hysteria2 · Proxy Edition
 LOGO
   printf '==============================================%s\n' "$RESET"
   schedule_status manager-check banner

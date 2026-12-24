@@ -44,6 +44,7 @@ def put(cfg,routing):
 def render(baseline,mode,port,udp,domains,relay=None):
     result=copy.deepcopy(baseline)
     if mode=='direct':return result
+    if relay and relay['type'] in ('http','socks'):udp=False
     tag='skybyte-relay' if relay else 'skybyte-warp'
     result['outbounds'].append(relay_normalize(relay) if relay else {'type':'socks','tag':tag,'server':'127.0.0.1','server_port':port,'version':'5',**({} if udp else {'network':'tcp'})})
     route=result['route'];prefix=[]
@@ -92,6 +93,7 @@ def switch(base,conf,binary,mode,port,udp,domains,relay=None):
     if mode not in ('direct','restricted','global') or not (1 if relay else 1024)<=port<=65535:raise ValueError('Invalid outbound mode/port')
     if relay:
         relay=relay_normalize(relay)
+        if relay['type'] in ('http','socks'):udp=False
         names={'127.0.0.1','::1','localhost'}
         for p in (base/'state.json',):
             if p.exists():names.add(json.loads(p.read_text()).get('ip','').lower())

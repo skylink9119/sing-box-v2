@@ -8,7 +8,7 @@
 set -Eeuo pipefail
 umask 077
 SCRIPT_PATH="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/$(basename -- "${BASH_SOURCE[0]}")"
-MANAGER_VERSION=3.1.4
+MANAGER_VERSION=3.1.5
 CORE_RECOMMENDED=1.14.4
 BASE=/etc/singbox-v2
 CONF=/etc/sing-box/config.json
@@ -7227,9 +7227,61 @@ def relay_certificate(value,check_expiry=False):
             if result.returncode:raise ValueError('Relay certificate expired or invalid')
     return blocks,fingerprints
 
+def proxy_normalize(d):
+    """Allow only the credentialed TCP upstreams created by the paste menu."""
+    socks=d['type']=='socks'
+    allowed={'type','tag','server','server_port','username','password'}
+    allowed.update(('version','network') if socks else ('tls',))
+    if set(d)-allowed:raise ValueError('Unexpected proxy field')
+    host=d.get('server')
+    if not isinstance(host,str) or '%' in host:raise ValueError('Invalid proxy host')
+    if re.fullmatch(r'[a-zA-Z](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?',host):d['server']=host.lower()
+    else:d['server']=relay_address(host)
+    if type(d.get('server_port')) is not int or not 1<=d['server_port']<=65535:
+        raise ValueError('Invalid proxy port')
+    for name in ('username','password'):
+        value=d.get(name)
+        if (not isinstance(value,str) or not value.strip() or not value.isprintable()
+                or len(value.encode())>(255 if socks else 2048)):
+            raise ValueError('Invalid proxy credentials')
+    if ':' in d['username']:raise ValueError('Invalid proxy username')
+    if socks:
+        if d.get('version')!='5' or d.get('network')!='tcp':raise ValueError('Expected TCP SOCKS5')
+    elif 'tls' in d:
+        tls=d['tls']
+        if (not isinstance(tls,dict) or set(tls)!={'enabled','server_name','insecure'}
+                or tls['enabled'] is not True or tls['insecure'] is not False
+                or tls['server_name']!=d['server']):
+            raise ValueError('HTTPS requires verified proxy TLS')
+    d['tag']='skybyte-relay'
+    return d
+
+def proxy_import(source,protocol):
+    p=Path(source)
+    if protocol not in ('http','https','socks5') or p.is_symlink() or not p.is_file() or p.stat().st_size>8192:
+        raise ValueError('Invalid proxy source')
+    # Split only the first three delimiters. Passwords are literal, not URL-encoded.
+    text=p.read_text(encoding='utf-8')
+    if text.endswith('\n'):text=text[:-1]
+    if text.startswith('['):
+        host,sep,tail=text[1:].partition(']:')
+        if not sep or ':' not in host:raise ValueError('Use [IPv6]:port:user:password')
+        host=str(ipaddress.IPv6Address(host))
+        port,user,password=tail.split(':',2)
+    else:
+        host,port,user,password=text.split(':',3)
+    if not re.fullmatch('[0-9]{1,5}',port):raise ValueError('Invalid proxy port')
+    d=dict(type='http',server=host,server_port=int(port),username=user,password=password)
+    if protocol=='https':
+        d['tls']=dict(enabled=True,server_name=host.lower(),insecure=False)
+    elif protocol=='socks5':
+        d.update(type='socks',version='5',network='tcp')
+    return proxy_normalize(d)
+
 def relay_normalize(outbound):
     if not isinstance(outbound,dict):raise ValueError('Expected one relay outbound')
     d=copy.deepcopy(outbound);kind=d.get('type')
+    if kind in ('http','socks'):return proxy_normalize(d)
     common={'type','tag','server','server_port','tls','network'}
     allowed=common|({'uuid','flow','packet_encoding'} if kind=='vless' else {'password','obfs','up_mbps','down_mbps','server_ports','hop_interval'} if kind=='hysteria2' else set())
     if kind not in ('vless','hysteria2') or set(d)-allowed:raise ValueError('Unsupported relay protocol or fields')
@@ -7323,6 +7375,7 @@ def relay_import(source,trust=''):
         if pin and (not re.fullmatch('[0-9a-f]{64}',pin) or pin not in fingerprints):raise ValueError('Relay certificate fingerprint mismatch')
         d['tls']['certificate']=blocks
     elif pin:raise ValueError('Pinned HY2 link requires the matching public certificate file')
+    if not isinstance(d,dict) or d.get('type') in ('http','socks'):raise ValueError('Use the proxy paste menu')
     result=relay_normalize(d)
     if result['tls'].get('certificate'):relay_certificate('\n'.join(result['tls']['certificate']),True)
     return result
@@ -7410,6 +7463,7 @@ def put(cfg,routing):
 def render(baseline,mode,port,udp,domains,relay=None):
     result=copy.deepcopy(baseline)
     if mode=='direct':return result
+    if relay and relay['type'] in ('http','socks'):udp=False
     tag='skybyte-relay' if relay else 'skybyte-warp'
     result['outbounds'].append(relay_normalize(relay) if relay else {'type':'socks','tag':tag,'server':'127.0.0.1','server_port':port,'version':'5',**({} if udp else {'network':'tcp'})})
     route=result['route'];prefix=[]
@@ -7458,6 +7512,7 @@ def switch(base,conf,binary,mode,port,udp,domains,relay=None):
     if mode not in ('direct','restricted','global') or not (1 if relay else 1024)<=port<=65535:raise ValueError('Invalid outbound mode/port')
     if relay:
         relay=relay_normalize(relay)
+        if relay['type'] in ('http','socks'):udp=False
         names={'127.0.0.1','::1','localhost'}
         for p in (base/'state.json',):
             if p.exists():names.add(json.loads(p.read_text()).get('ip','').lower())
@@ -7597,6 +7652,7 @@ if __name__=='__main__':
     elif action.startswith('relay_'):
         try:
             if action=='relay_prepare':atomic(args[1],{'owner':RELAY_OWNER,'schema':1,'outbound':relay_import(args[0],args[2])})
+            elif action=='relay_proxy':atomic(args[1],{'owner':RELAY_OWNER,'schema':1,'outbound':proxy_import(args[0],args[2])})
             elif action=='relay_export':
                 s=read_state(base)
                 if not s or 'relay' not in s:raise ValueError('No landing node configured')
@@ -7610,8 +7666,12 @@ if __name__=='__main__':
                 if not s or 'relay' not in s:print('尚未配置落地节点' if zh else 'Relay: not configured')
                 else:
                     r=relay_normalize(s['relay']);mode=s['mode'] if s.get('provider')=='relay' else 'inactive'
-                    print(('中转：' if zh else 'Relay: ')+r['type']+' | '+r['server']+':'+str(r['server_port'])+(' | TLS 验证：开启 | ' if zh else ' | TLS verification: on | ')+({'global':'全局中转','restricted':'指定域名中转','direct':'已恢复直连','inactive':'中转未启用'}[mode] if zh else mode))
-                    for cert in r['tls'].get('certificate',[]):print(('公开证书 SHA256：' if zh else 'Public certificate SHA256: ')+hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert)).hexdigest())
+                    kind={'http':'HTTPS' if 'tls' in r else 'HTTP','socks':'SOCKS5'}.get(r['type'],r['type'])
+                    host='['+r['server']+']' if ':' in r['server'] else r['server']
+                    security=('TLS 验证：开启' if zh else 'TLS verification: on') if 'tls' in r else ('代理认证未加密' if zh else 'Unencrypted proxy authentication')
+                    if r['type'] in ('http','socks'):security+=(' | 仅 TCP' if zh else ' | TCP only')
+                    print(('中转：' if zh else 'Relay: ')+kind+' | '+host+':'+str(r['server_port'])+' | '+security+' | '+({'global':'全局中转','restricted':'指定域名中转','direct':'已恢复直连','inactive':'中转未启用'}[mode] if zh else mode))
+                    for cert in r.get('tls',{}).get('certificate',[]):print(('公开证书 SHA256：' if zh else 'Public certificate SHA256: ')+hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert)).hexdigest())
             elif action=='relay_forget':
                 s=read_state(base)
                 if s and 'relay' in s:
@@ -7621,6 +7681,7 @@ if __name__=='__main__':
                     atomic(base/'warp-state.json',s)
             else:raise ValueError('Unknown relay action')
         except (ValueError,KeyError,TypeError,OSError,subprocess.SubprocessError):
+            if action=='relay_proxy':raise SystemExit('Invalid proxy / 请检查 host:port:username:password，IPv6 地址需用 [] 包围') from None
             raise SystemExit('Relay operation failed; check protocol fields, trusted certificate and landing connectivity. TLS verification remains required.') from None
     elif action=='restore':restore_routing(base,conf,Path(args[0]),binary)
     elif action=='gateway':gateway(args[0],int(args[1]),base/'warp-gateway.json',binary,args[2] if len(args)>2 else 'auto')
@@ -8025,7 +8086,7 @@ relay_verify(){
  local address
  address=$(warp_engine relay_probe "$1") || { err "$(L '落地节点连接验证失败；未应用中转。请检查地址、凭据、证书和中转到落地的链路。' 'Landing connection failed; relay not applied. Check address, credentials, trust and the entry-to-exit link.')";return 1; }
  ok "$(L '落地 TCP / HTTPS 出口验证通过：' 'Landing TCP / HTTPS egress verified: ')$address"
- say 'UDP 可达性和实际速度需另行实测；检测不代表住宅 IP 属性或平台解锁。' 'UDP reachability and speed need separate measurement; this test does not establish residential IP classification or platform access.'
+ say '本次只验证 TCP / HTTPS 出口，不验证 UDP、实际速度、IP 类型或平台访问权限。' 'This test verifies TCP/HTTPS only. It does not verify UDP, speed, IP classification or platform access.'
 }
 relay_switch(){
  local mode=$1 profile=$2 domains=${3:-example.com} snap admin=false argo=false users=false
@@ -8045,26 +8106,59 @@ relay_switch(){
  ok "$(L '中转出站模式已应用：' 'Relay routing applied: ')$mode"
  say "备份：$snap" "Backup: $snap"
 }
+relay_proxy_prepare() (
+ set +x
+ local stage=$1 choice protocol line
+ prompt_options '1. HTTP（含 Bright Data 的 HTTP 接入）
+2. HTTPS（验证代理服务器证书）
+3. SOCKS5
+0. 返回' '1. HTTP (including Bright Data HTTP endpoints)
+2. HTTPS (verify the proxy certificate)
+3. SOCKS5
+0. Back'
+ prompt_read '> ' choice || return 2
+ case $choice in
+  1) protocol=http;; 2) protocol=https;; 3) protocol=socks5;; 0) return 2;;
+  *) err "$(L '无效协议' 'Invalid protocol')";return 1;;
+ esac
+ if [[ $protocol != https ]];then
+  warn "$(L '到代理的认证信息未加密。若服务商支持 HTTPS 代理，请优先选择 HTTPS。' 'Proxy authentication is unencrypted. Prefer HTTPS if supported by the provider.')"
+ fi
+ say '粘贴一行，IPv6 用 [地址]。密码可含冒号。输入时屏幕不会显示字符。' 'Paste one line. Use [address] for IPv6. Colons in passwords are allowed. Input is hidden.'
+ IFS= prompt_read 'host:port:username:password > ' line secret || return 2
+ echo
+ [[ -n $line ]] || return 2
+ printf '%s\n' "$line" > "$stage/source" || return 1
+ unset line
+ warp_engine relay_proxy "$stage/source" "$stage/profile.json" "$protocol" || return 1
+ rm -f -- "$stage/source" || return 1
+ say '此代理仅转发 TCP。匹配的 UDP 将被拒绝，不自动直连。' 'This proxy forwards TCP only. Matching UDP is rejected without direct fallback.'
+)
 relay_import_menu() (
  local choice source link trust stage mode domains rc=0
  stage=$(mktemp -d "$BASE/relay-import.XXXXXX") || return 1
  trap 'rm -rf -- "$stage"' EXIT
- prompt_options '1. 粘贴节点链接（隐藏输入）
+ if [[ ${1:-} == proxy ]];then
+  relay_proxy_prepare "$stage" || rc=$?
+  if (( rc == 2 ));then return 0;elif (( rc != 0 ));then return "$rc";fi
+ else
+  prompt_options '1. 粘贴节点链接（隐藏输入）
 2. 导入本地节点 / sing-box JSON 文件
 0. 返回' '1. Paste node URI (hidden input)
 2. Local node / sing-box JSON file
 0. Back'
- prompt_read '> ' choice || { rm -rf "$stage";return 0; }
- case $choice in
-  1)
-   prompt_read "$(L '落地 Reality/Vision 或 HY2 链接（隐藏）：' 'Landing Reality/Vision or HY2 URI (hidden): ')" link secret || { rm -rf "$stage";return 0; };echo
-   printf '%s\n' "$link" > "$stage/source";unset link;source=$stage/source;;
-  2) prompt_read "$(L '私密节点文件路径（仅一个落地节点）：' 'Private node file path (exactly one landing node): ')" source || { rm -rf "$stage";return 0; };;
-  0) rm -rf "$stage";return 0;; *) rm -rf "$stage";return 1;;
- esac
- say 'HY2 自签名：从落地 VPS 经可信 SSH/SFTP 获取公开证书并核对指纹，不要提供私钥。受信任 CA 证书可回车跳过。' 'Self-signed HY2: retrieve the public certificate over trusted SSH/SFTP and verify its fingerprint. Never supply a private key. Press Enter for a trusted CA certificate.'
- prompt_read "$(L 'HY2 公开信任证书路径（可选）：' 'HY2 public trust certificate path (optional): ')" trust || { rm -rf "$stage";return 0; }
- if ! warp_engine relay_prepare "$source" "$stage/profile.json" "$trust";then rm -rf "$stage";return 1;fi
+  prompt_read '> ' choice || { rm -rf "$stage";return 0; }
+  case $choice in
+   1)
+    prompt_read "$(L '落地 Reality/Vision 或 HY2 链接（隐藏）：' 'Landing Reality/Vision or HY2 URI (hidden): ')" link secret || { rm -rf "$stage";return 0; };echo
+    printf '%s\n' "$link" > "$stage/source";unset link;source=$stage/source;;
+   2) prompt_read "$(L '私密节点文件路径（仅一个落地节点）：' 'Private node file path (exactly one landing node): ')" source || { rm -rf "$stage";return 0; };;
+   0) rm -rf "$stage";return 0;; *) rm -rf "$stage";return 1;;
+  esac
+  say 'HY2 自签名：从落地 VPS 经可信 SSH/SFTP 获取公开证书并核对指纹，不要提供私钥。受信任 CA 证书可回车跳过。' 'Self-signed HY2: retrieve the public certificate over trusted SSH/SFTP and verify its fingerprint. Never supply a private key. Press Enter for a trusted CA certificate.'
+  prompt_read "$(L 'HY2 公开信任证书路径（可选）：' 'HY2 public trust certificate path (optional): ')" trust || { rm -rf "$stage";return 0; }
+  if ! warp_engine relay_prepare "$source" "$stage/profile.json" "$trust";then rm -rf "$stage";return 1;fi
+ fi
  prompt_options '1. 全部节点流量走落地（默认）
 2. 仅指定域名走落地，其余直连
 0. 取消' '1. All node traffic through landing (default)
@@ -8084,6 +8178,12 @@ relay_help(){
  printf '%s' "$YELLOW"
  if [[ ${LANGUAGE_CHOICE:-zh_CN} == en_US ]];then cat <<'RELAY_HELP_EN'
 Residential landing / VPS relay — usage guide
+
+For a commercial proxy choose 7, select HTTP, HTTPS or SOCKS5 and paste
+host:port:username:password. Use [IPv6] for an IPv6 address. Choose global or
+selected domains and confirm to test before applying. Only HTTPS encrypts
+proxy authentication. All three forward TCP only. Matching UDP is rejected.
+For a second VPS, follow the node instructions below.
 
 Copy the residential server's node URI into the entry server's manager.
 
@@ -8133,13 +8233,18 @@ Preparation and checks:
 
 Controls: 1 import/replace; 2 test; 3 global relay; 4 restore A's direct exit;
           5 remove saved landing credentials after disabling relay or switching to WARP;
-          6 this guide; 0 back.
+          6 this guide; 7 paste a proxy; 0 back.
 Landing failure has no automatic direct fallback. Relay and WARP are alternative policies.
 Selected-domain mode keeps unmatched traffic direct.
 Speed depends on both links; the connection test does not prove a speed increase or residential IP classification.
 RELAY_HELP_EN
  else cat <<'RELAY_HELP_ZH'
 住宅落地 / VPS 中转 — 使用说明
+
+购买的代理请选 7，选择 HTTP、HTTPS 或 SOCKS5，粘贴 host:port:username:password。
+IPv6 地址用 [] 包围。选择全局或指定域名，确认后先测试再应用。
+仅 HTTPS 加密代理认证信息。三种代理均只转发 TCP，匹配的 UDP 将被拒绝。
+使用第二台 VPS 时，按下方节点说明操作。
 
 把住宅服务器的节点链接，填进中转服务器的脚本里。手机连接中转服务器。
 
@@ -8187,7 +8292,7 @@ RELAY_HELP_EN
   再用手机测试实际访问、上传、下载和延迟。
 
 按钮说明：1 导入 / 更换；2 测试连接；3 切回全局中转；4 恢复 A 的直连出口；
-          5 先恢复直连或切换 WARP，再删除保存的落地凭据；6 本说明；0 返回。
+          5 先恢复直连或切换 WARP，再删除保存的落地凭据；6 本说明；7 粘贴代理；0 返回。
 落地失败不会自动改用 A 的出口；中转和 WARP 分流择一启用。
 也可选择指定域名模式，未匹配流量按设置直连。
 速度取决于两段链路，连接验证不能证明实际提速或住宅 IP 分类。
@@ -8201,19 +8306,21 @@ relay_menu() (
  # --menu renders only; a numeric argument executes one selected operation.
  if [[ $# == 0 || $1 == --menu ]]; then
  printf '%s' "$YELLOW";warp_engine relay_status "${LANGUAGE_CHOICE:-zh_CN}";printf '%s' "$RESET"
- say '路径：客户端 → 本 VPS → 落地 VPS → 网站。落地失败不自动改用本机出口。' 'Path: client → this VPS → landing VPS → destination. Landing failure does not automatically use this VPS as the exit.'
+ say '路径：客户端 → 本 VPS → 落地节点或代理 → 网站。落地失败不自动改用本机出口。' 'Path: client → this VPS → landing node or proxy → destination. No automatic direct fallback.'
  prompt_options '1. 导入 / 更换落地节点
 2. 测试落地连接
 3. 全局中转
 4. 恢复直连
 5. 删除已保存的落地凭据
 6. 使用说明
+7. 粘贴代理（HTTP / HTTPS / SOCKS5）
 0. 返回' '1. Import / replace landing
 2. Test landing
 3. Global relay
 4. Restore direct
 5. Remove saved landing credentials
 6. Usage guide
+7. Paste proxy (HTTP / HTTPS / SOCKS5)
 0. Back'
  [[ ${1:-} != --menu ]] || return 0
  prompt_read '> ' choice || return 0
@@ -8221,6 +8328,7 @@ relay_menu() (
   choice=$1
  fi
  if [[ $choice == 1 ]];then relay_import_menu;return $?;fi
+ if [[ $choice == 7 ]];then relay_import_menu proxy;return $?;fi
  if [[ $choice == 6 ]];then relay_help;return 0;fi
  [[ $choice != 0 ]] || return 0
  stage=$(mktemp -d "$BASE/relay-action.XXXXXX") || return 1
@@ -8228,7 +8336,7 @@ relay_menu() (
  if ! warp_engine relay_export "$stage/profile.json";then rm -rf "$stage";return 1;fi
  case $choice in
   2) relay_verify "$stage/profile.json" || rc=$?;;
-  3) if confirm "$(L '验证并切换所有节点到住宅落地出口？当前 WARP / 中转分流将被替换。' 'Verify and route all nodes through the landing exit? Current WARP / relay routing will be replaced.')";then relay_switch global "$stage/profile.json" || rc=$?;fi;;
+  3) if confirm "$(L '验证并切换所有节点到已保存的落地出口？当前 WARP / 中转分流将被替换。' 'Verify and route all nodes through the landing exit? Current WARP / relay routing will be replaced.')";then relay_switch global "$stage/profile.json" || rc=$?;fi;;
   4) if confirm "$(L '恢复原始直连路由？网站将看到本 VPS 出口 IP。' 'Restore original direct routing? Destinations will see this VPS egress IP.')";then relay_switch direct "$stage/profile.json" || rc=$?;fi;;
   5) if confirm "$(L '删除保存的落地凭据？已启用中转时须先恢复直连或切换 WARP。' 'Remove saved landing credentials? First restore direct routing or switch to WARP if relay is active.')";then warp_engine relay_forget || rc=$?;fi;;
   *) rc=1;;
@@ -11142,7 +11250,7 @@ XHTTP: a → 3 starts guided deployment; a → 6 selects manual parameters; b �
 8. Backup: main f → 2 creates a backup; 3 restores it; 7 lists/preflights/encrypts/imports or explicitly prunes old backups. Backups contain keys. Restore keeps current usage/policies and current subscription tokens.
 9. Versions: main f → 1 selects this release's tested core, latest stable or a specific version/downgrade. Every managed config must validate; f → 9 schedules manager notifications. f → 10 schedules sing-box upgrades. Both start off.
 10. Resources: main d → 7. Each account uses a core. Capacity depends on measured memory/CPU/traffic. Account quotas are periodically enforced, not byte-exact billing.
-11. Residential landing / VPS relay: main d → 10, then 6 for step-by-step help. Import one Reality/Vision or HY2 landing URI/JSON. Clients connect to this VPS and destinations see the landing exit. Self-signed HY2 requires trusted public certificate material. Relay and WARP are alternative routing policies; failed relay traffic has no automatic direct fallback. Measure both links before judging speed.
+11. Residential landing / VPS relay: main d → 10, then 7 to paste an HTTP, HTTPS or SOCKS5 proxy, or 6 for help. Import one Reality/Vision or HY2 landing URI/JSON. Clients connect to this VPS and destinations see the landing exit. Self-signed HY2 requires trusted public certificate material. Relay and WARP are alternative routing policies; failed relay traffic has no automatic direct fallback. Measure both links before judging speed.
 12. HAProxy TCP passthrough: main d → 11, then 12 for help. A may run only the TCP forwarder; B runs the authenticated Reality/Trojan node. On the phone, keep B's credentials/SNI/TLS trust and change only the address/port to A. HY2/raw UDP are unsupported. User quotas belong on B. This menu has separate backup/restore/uninstall controls; full sing-box backups include a haproxy subdirectory for separate restoration.
 13. Reality target checks: main d → 12. Check configured targets or a custom hostname/port/SNI; verify DNS, TCP, TLS 1.3, certificate and HTTP/2. Read-only, with bounded network timeouts; this does not test client-to-VPS connectivity.
 14. Node parameters: main b → 7 shows UUID/public key/short ID/SNI. Important data is stored on this VPS: keep it private and install/enable a firewall through d → 2 after allowing SSH and node ports.
@@ -11162,7 +11270,7 @@ XHTTP：a → 3 自动部署；a → 6 手动安装；b → 11 管理节点。�
 8. 备份：主菜单f → 2新建、3恢复、7列表/预检/加密导出/导入/确认清理旧备份。备份含私钥。恢复保留当前用量、策略和当前订阅Token。
 9. 版本：主菜单f → 1选脚本已验证版本（可能降级）、最新稳定版或指定版本/降级，须检查全部托管配置。f → 9 定时检查管理脚本，f → 10 定时更新 sing-box 内核，默认均关闭。
 10. 资源：主菜单d → 7，每个用户一个内核，容量需实测。配额周期检查，不是精确计费。
-11. 住宅落地 / VPS 中转：主菜单d → 10，再选6查看具体步骤，导入一个 Reality/Vision 或 HY2 落地链接/JSON。客户端连接本 VPS，网站看到落地出口。自签名 HY2 须提供可信公开证书；中转与 WARP 分流择一启用，中转失败不自动直连。速度需按两段链路实测。
+11. 住宅落地 / VPS 中转：主菜单d → 10，选 7 粘贴 HTTP / HTTPS / SOCKS5 代理，选 6 查看说明。也可选 1 导入一个 Reality/Vision 或 HY2 落地链接/JSON。客户端连接本 VPS，网站看到落地出口。自签名 HY2 须提供可信公开证书；中转与 WARP 分流择一启用，中转失败不自动直连。速度需按两段链路实测。
 12. HAProxy TCP 透传：主菜单d → 11，再选12查看说明。A 可只运行 TCP 转发，B 运行带认证的 Reality/Trojan 节点；手机保留 B 的认证、SNI及TLS验证，仅改连接地址和端口为 A。不支持 HY2/原生UDP。配额在 B 管理。本菜单可单独备份、恢复与卸载，完整 sing-box 备份中的 haproxy 子目录需单独恢复。
 13. Reality 握手检测：主菜单 d → 12。检测当前目标或自定义域名/端口/SNI；检查 DNS、TCP、TLS 1.3、证书和 HTTP/2。只读且有网络超时，不代表客户端到 VPS 已连通。
 14. 节点参数：主菜单 b → 7 查看 UUID、公钥、Short ID 和 SNI。重要数据保存在本 VPS，请做好保密；务必通过 d → 2 安装并启用防火墙，先放行 SSH 和实际节点端口。
@@ -13920,7 +14028,7 @@ sub_menu(){
    say ' 6. VPS 流量统计（vnStat）' ' 6. VPS traffic (vnStat)'
    say ' 7. 进程、内存与负载' ' 7. Processes, memory and load'
    say ' 9. WARP 出站与分流' ' 9. WARP egress and routing'
-   say '10. 住宅落地 / VPS 中转' '10. Residential landing / VPS relay'
+   say '10. 住宅落地 / VPS 中转 / HTTP(S) 与 SOCKS5 代理' '10. Residential landing / VPS relay / HTTP(S) and SOCKS5 proxies'
    say '11. HAProxy TCP 透传' '11. HAProxy TCP passthrough'
    say '12. Reality 握手网站检测' '12. Reality handshake target checks'
    say '13. IPv6 备用入口' '13. IPv6 backup entry'
@@ -14101,7 +14209,7 @@ main() (
    ███████║██║  ██╗   ██║   ██████╔╝   ██║      ██║   ███████╗
    ╚══════╝╚═╝  ╚═╝   ╚═╝   ╚═════╝    ╚═╝      ╚═╝   ╚══════╝
                   SKYBYTE Manager v${MANAGER_VERSION}
-                Reality · Hysteria2 · VPS
+                Reality · Hysteria2 · Proxy Edition
 LOGO
   printf '==============================================%s\n' "$RESET"
   schedule_status manager-check banner
