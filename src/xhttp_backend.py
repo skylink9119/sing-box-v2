@@ -260,7 +260,7 @@ def server_config(state, root):
     if "warp" in state:
         warp = state["warp"]
         result["outbounds"].append({"protocol": "socks", "tag": "warp", "settings": {
-            "servers": [{"address": "127.0.0.1", "port": warp["port"]}]}})
+            "address": "127.0.0.1", "port": warp["port"]}})
         domains = ["domain:" + suffix for suffix in warp["domains"]]
         result["routing"]["rules"] += [
             {"type": "field", "network": "udp", "domain": domains, "outboundTag": "block"},
@@ -338,8 +338,8 @@ def client_config(kind, node, socks_port=10808):
         user["flow"] = "xtls-rprx-vision"
     return {"log": {"loglevel": "warning"}, "inbounds": [{"listen": "127.0.0.1", "port": socks_port,
         "protocol": "socks", "settings": {"auth": "noauth", "udp": True}}], "outbounds": [{"tag": "proxy",
-        "protocol": "vless", "settings": {"vnext": [{"address": node["address"], "port": node["port"],
-        "users": [user]}]}, "streamSettings": stream}]}
+        "protocol": "vless", "settings": {"address": node["address"], "port": node["port"], **user},
+        "streamSettings": stream}]}
 
 
 def node_uri(kind, node):

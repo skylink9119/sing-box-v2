@@ -6,7 +6,7 @@ umask 077
 if [[ -t 2 && -z ${NO_COLOR:-} ]]; then RED=$'\033[1;31m'; RESET=$'\033[0m'; else RED=''; RESET=''; fi
 err(){ printf '%s%s%s\n' "$RED" "$*" "$RESET" >&2; }
 RELEASE_VERSION=3.1.5
-MANAGER_SHA256=6abe240ef4299baa3f54911bccb536ffc269df1cec6eb39b5365ec4b8db3ccdc
+MANAGER_SHA256=4c2c6f4b449c80c9d5fa0de8c61013ad393cae782a41733016c3ff9f17c3443d
 RELEASE_URL=https://github.com/skylink9119/sing-box-v2/releases/download/v$RELEASE_VERSION
 URL=$RELEASE_URL/singbox-v2.sh
 MANAGER_DIR=/usr/local/lib/singbox-v2

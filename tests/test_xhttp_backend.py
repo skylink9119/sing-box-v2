@@ -72,6 +72,20 @@ class TemporaryFixture(unittest.TestCase):
     def tearDown(self): self.temp.cleanup()
 
 class EditTests(unittest.TestCase):
+    def test_flat_vless_and_socks_outbound_settings(self):
+        for kind in core.KINDS:
+            with self.subTest(kind=kind):
+                node = example_node(kind)
+                settings = core.client_config(kind, node)['outbounds'][0]['settings']
+                expected = dict(address=node['address'], port=node['port'], id=node['uuid'], encryption='none')
+                if kind == 'vision':
+                    expected['flow'] = 'xtls-rprx-vision'
+                self.assertEqual(settings, expected)
+                state = {'schema': 1, 'nodes': {kind: node}, 'warp': {'port': 40000, 'domains': ['example.org']}}
+                server = core.server_config(state, Path('.'))
+                warp = next(o for o in server['outbounds'] if o['tag'] == 'warp')
+                self.assertEqual(warp['settings'], {'address': '127.0.0.1', 'port': 40000})
+
     def test_edit_preserves_credentials_other_nodes_and_original(self):
         for kind in core.KINDS:
             with self.subTest(kind=kind):

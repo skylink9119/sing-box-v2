@@ -150,7 +150,7 @@ bash singbox-v2.sh --check-port VPS_IP_OR_DOMAIN 443
 
 <!-- SKYBYTE_INSTALL_COMMAND_START -->
 ```bash
-(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.1.5/bootstrap.sh' -o "$f"; printf '%s  %s\n' '68663509eee8dffeae8bd21e8382e7ac4bf8b13039853c1a88c969fd638a6177' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
+(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.1.5/bootstrap.sh' -o "$f"; printf '%s  %s\n' '193b2a5510549e316e54e6c8849975bacdde84fccd96fea7d860ab87df955c24' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
 ```
 <!-- SKYBYTE_INSTALL_COMMAND_END -->
 
