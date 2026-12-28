@@ -20,7 +20,7 @@
 
 ---
 
-# SKYBYTE Manager v3.2.0
+# SKYBYTE Manager v3.2.1
 
 On a systemd-based Debian or Ubuntu VPS, run the local file as root with `bash singbox-v2.sh`. Use `sb` next time. The short installer fetches the published release, which may differ from this build.
 
@@ -158,13 +158,13 @@ This command installs curl and CA certificates through APT if curl is missing.
 
 <!-- SKYBYTE_INSTALL_COMMAND_START -->
 ```bash
-(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.2.0/bootstrap.sh' -o "$f"; printf '%s  %s\n' 'e4234d13fb2d238b840d79044050f8ff2e36f3ffa52c73b8e80caf9513f58e6a' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
+(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.2.1/bootstrap.sh' -o "$f"; printf '%s  %s\n' '540c5ea9783e463744865c1646a83e0eb13b2296af2e2f3088e68cb28ab13ef7' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
 ```
 <!-- SKYBYTE_INSTALL_COMMAND_END -->
 
 [`bootstrap.sh`](bootstrap.sh) handles detailed system checks, error messages and temporary-file cleanup. Installation or download failure stops execution, while input remains available for the language prompt and menus. Working APT repositories are required when curl is missing.
 
-The command targets the exact v3.2.0 GitHub release and checks the SHA-256 digest of its bootstrap before running it. Obtain it from a trusted copy of this README. To review an unpublished build, check out the source and run `python3 scripts/build.py --check`.
+The command targets the exact v3.2.1 GitHub release and checks the SHA-256 digest of its bootstrap before running it. Obtain it from a trusted copy of this README. To review an unpublished build, check out the source and run `python3 scripts/build.py --check`.
 
 </details>
 
@@ -430,7 +430,7 @@ Restore retains current subscription tokens. HTTPS certificate snapshots are sav
 
 ```bash
 python3 scripts/build.py --check
-python3 scripts/package_release.py --output /tmp/skybyte-release-3.2.0
+python3 scripts/package_release.py --output /tmp/skybyte-release-3.2.1
 ```
 
 Packaging includes only bootstrap.sh, install.sh, the full bundle, public rule catalog and SHA256SUMS, never runtime state or credentials.

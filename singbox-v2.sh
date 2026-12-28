@@ -8,7 +8,7 @@
 set -Eeuo pipefail
 umask 077
 SCRIPT_PATH="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/$(basename -- "${BASH_SOURCE[0]}")"
-MANAGER_VERSION=3.2.0
+MANAGER_VERSION=3.2.1
 CORE_RECOMMENDED=1.14.4
 BASE=/etc/singbox-v2
 CONF=/etc/sing-box/config.json
@@ -13247,8 +13247,8 @@ sub_menu(){
  case $group in
   1)
    say '【一键安装】' '[Guided installation]'
-   say ' 1. 安装 Reality + Vision（TCP；端口受阻时暂不建议）' ' 1. Install Reality + Vision (TCP; avoid when the port is blocked)'
-   say ' 2. 安装 Hysteria2（UDP；推荐优先尝试）' ' 2. Install Hysteria2 (UDP; recommended first try)'
+   say ' 1. 安装 Reality + Vision' ' 1. Install Reality + Vision'
+   say ' 2. 安装 Hysteria2' ' 2. Install Hysteria2'
    say ' 3. 安装 XHTTP（自动部署；按需下载 Xray）' ' 3. Install XHTTP (guided; on-demand Xray)'
    say ' 4. 安装双协议（Reality + HY2）' ' 4. Install both protocols (Reality + HY2)'
    say ' 5. 安装 IPv6 Reality + Vision' ' 5. Install IPv6 Reality + Vision'

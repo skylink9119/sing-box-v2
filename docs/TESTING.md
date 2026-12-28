@@ -1,4 +1,4 @@
-## v3.2.0
+## v3.2.1
 
 Run `python3 scripts/build.py --check`, `bash singbox-v2.sh --self-check` and `python3 -m unittest discover -s tests -v`. Set SING_BOX_BIN, XRAY_BIN, MIHOMO_BIN and HAPROXY_BIN to local binaries for the corresponding integration tests. Keep test binaries outside PATH. Use scripts/ci.sh only inside the disposable Linux container described in CI.
 
