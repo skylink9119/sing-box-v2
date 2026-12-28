@@ -538,6 +538,13 @@ def shadowrocket_vless(user, host, number, name, q):
     elif q.get('type') == 'ws':
         options.update(obfs='websocket', obfsParam=q['host'], path=q['path'], alpn=q.get('alpn', 'http/1.1'))
     return 'vless://' + authority + '?' + urllib.parse.urlencode(options, quote_via=urllib.parse.quote)
+def v2rayn_reality(user, host, number, name, q):
+    """Standard TCP Reality/Vision URI shared by direct and forwarded nodes."""
+    address = '[' + host + ']' if ':' in host else host
+    params = dict(encryption='none', flow='xtls-rprx-vision', security='reality',
+                  sni=q['sni'], fp=q['fp'], pbk=q['pbk'], sid=q['sid'], type='tcp')
+    return 'vless://{}@{}:{}?{}#{}'.format(user, address, number, urllib.parse.urlencode(params),
+                                          urllib.parse.quote(name, safe=''))
 """Read-only HAProxy exports. A owns the TCP endpoint and B owns Reality."""
 
 class QrTargetMismatch(ValueError):
@@ -631,7 +638,8 @@ def qr_action(base, action, args):
     query = dict(security='reality', sni=tls['server_name'], fp=tls['utls']['fingerprint'],
                  pbk=reality['public_key'], sid=reality.get('short_id', ''))
     label = f'{name} · HAProxy {number}'
-    print(shadowrocket_vless(node['uuid'], host, int(number), label, query), end='')
+    encode = v2rayn_reality if action == 'relay_v2rayn' else shadowrocket_vless
+    print(encode(node['uuid'], host, int(number), label, query), end='')
 
 def gateway(profile,port,target,binary,family='auto'):
     if family not in ('auto','4','6'):raise ValueError('Invalid native gateway family')
@@ -684,13 +692,13 @@ if __name__=='__main__':
     elif action=='reconcile':
         s=read_state(base)
         if s:switch(base,conf,binary,s['mode'],s['port'],s['udp'],s['domains'],s.get('relay') if s.get('provider')=='relay' else None)
-    elif action in ('relay_qr_info', 'relay_qr'):
+    elif action in ('relay_qr_info', 'relay_qr', 'relay_v2rayn'):
         try:
             qr_action(base, action, args)
         except QrTargetMismatch:
             raise SystemExit('落地地址或端口与规则 B 不一致。请核对规则和 B 的原始链接。 / Endpoint mismatch. Check the rule and original B link.') from None
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError, OSError):
-            raise SystemExit('无法生成二维码。请使用 B 的完整 VLESS Reality + Vision TCP 链接并保留 TLS 验证。 / Use B’s complete VLESS Reality + Vision TCP link with TLS verification enabled.') from None
+            raise SystemExit('请使用 B 的完整 VLESS Reality + Vision TCP 链接并保留 TLS 验证。 / Use B’s complete VLESS Reality + Vision TCP link with TLS verification enabled.') from None
     elif action.startswith('relay_'):
         try:
             if action=='relay_prepare':atomic(args[1],{'owner':RELAY_OWNER,'schema':1,'outbound':relay_import(args[0],args[2])})

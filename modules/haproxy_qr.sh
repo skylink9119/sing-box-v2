@@ -1,7 +1,7 @@
 # Keep credentials out of files, arguments, tracing and the normal node exports.
-haproxy_qr() (
+haproxy_passthrough_export() (
  set +ax
- local rows row listen port peer peer_port label selection=1 info hint entry source='paste' choice link='' uri
+ local format=$1 rows row listen port peer peer_port label selection=1 info hint entry source='paste' choice link='' uri
  export -n link uri
  local -a rules
  rows=$(haproxy_backend qr_rules) || return 1
@@ -10,7 +10,11 @@ haproxy_qr() (
   return 0
  fi
  mapfile -t rules <<< "$rows"
- say '小火箭透传二维码 · VLESS + Reality + Vision（TCP）' 'Shadowrocket passthrough QR · VLESS + Reality + Vision (TCP)'
+ case $format in
+  qr) say '小火箭透传二维码 · VLESS + Reality + Vision（TCP）' 'Shadowrocket passthrough QR · VLESS + Reality + Vision (TCP)';;
+  v2rayn) say 'v2rayN 透传链接 · VLESS + Reality + Vision（TCP）' 'v2rayN passthrough link · VLESS + Reality + Vision (TCP)';;
+  *) return 1;;
+ esac
  say '仅在本机生成，不修改直连节点、订阅或转发规则。' 'Generated locally. Direct nodes, subscriptions and forwarding rules stay unchanged.'
  for row in "${!rules[@]}";do
   IFS=$'\t' read -r listen port peer peer_port label <<< "${rules[row]}"
@@ -36,7 +40,7 @@ haproxy_qr() (
   prompt_options '1. 使用 d → 10 已保存的匹配落地节点（默认）
 2. 粘贴 B 的新链接，仅本次使用
 0. 返回' '1. Use matching landing saved in d → 10 (default)
-2. Paste a fresh B link for this QR only
+2. Paste a fresh B link for this export only
 0. Back'
   prompt_read '> ' choice || return 0
   case ${choice:-1} in
@@ -51,22 +55,27 @@ haproxy_qr() (
   echo
   [[ -n $link ]] || return 0
  fi
- uri=$(printf '%s' "$link" | warp_engine relay_qr "$source" "$entry" "$port" "$peer" "$peer_port" "$label" 3<&0) || return 1
+ uri=$(printf '%s' "$link" | warp_engine "relay_$format" "$source" "$entry" "$port" "$peer" "$peer_port" "$label" 3<&0) || return 1
  unset link
  [[ $uri == vless://* ]] || return 1
  printf '\n%s · HAProxy %s | %s → %s\n' "$label" "$port" "$entry" "$peer"
+ if [[ $format == v2rayn ]];then
+  haproxy_show_v2rayn "$uri"
+  return $?
+ fi
  warn "$(L '二维码含 B 的节点凭据，请勿公开。扫码后选择新节点即可。' 'The QR contains credentials for B. Keep it private and select the new node after scanning.')"
  printf '%s' "$uri" | terminal_qr || return 1
  unset uri
- haproxy_scan_pause
+ haproxy_export_pause "$format"
 )
 
-haproxy_local_qr() (
+haproxy_local_export() (
  set +ax
- local data route uri
+ local format=$1 data route uri
+ [[ $format == qr || $format == v2rayn ]] || return 1
  export -n data uri
  check_owned || return 1
- data=$(client_payload primary-qr) || return 1
+ data=$(client_payload "primary-$format") || return 1
  route=${data%%$'\n'*}
  uri=${data#*$'\n'}
  unset data
@@ -81,17 +90,32 @@ haproxy_local_qr() (
   skybyte-warp) warn "$(L '本机主节点使用全局 WARP，请在 d → 9 核对出站。' 'Global WARP is active on the local node. Check d → 9.')";;
   *) warn "$(L '本机主节点使用分流或自定义路由，请核对实际出口。' 'Selective or custom routing is configured. Verify the actual exit.')";;
  esac
+ if [[ $format == v2rayn ]];then
+  haproxy_show_v2rayn "$uri"
+  return $?
+ fi
  warn "$(L '二维码含本机节点凭据，请勿公开。仅显示原节点，未更改路由。' 'Keep this QR private. It shows the existing node and leaves routing unchanged.')"
  printf '%s' "$uri" | terminal_qr || return 1
  unset uri
- haproxy_scan_pause
+ haproxy_export_pause "$format"
 )
 
-haproxy_scan_pause(){
+haproxy_show_v2rayn(){
+ warn "$(L '链接含节点凭据，请勿公开。复制下方完整一行，在 v2rayN 按 Ctrl+V 导入。' 'Keep this link private. Copy the entire line below and press Ctrl+V in v2rayN.')"
+ # One plain line, with no color codes, prefix or external process arguments.
+ builtin printf '%s\n' "$1" || return 1
+ haproxy_export_pause v2rayn
+}
+
+haproxy_export_pause(){
  local choice
  if [[ -t 0 && -t 1 ]];then
-  # The QR is complete. Do not block other operations while the user scans.
+  # Do not hold the session lock while the user scans or copies the link.
   if [[ -n ${SKYBYTE_SESSION_FILE:-} ]];then flock -u 9 || return 1;fi
-  prompt_read "$(L '扫码后按回车返回。' 'Press Enter after scanning.')" choice || :
+  if [[ $1 == v2rayn ]];then
+   prompt_read "$(L '复制后按回车返回。' 'Press Enter after copying.')" choice || :
+  else
+   prompt_read "$(L '扫码后按回车返回。' 'Press Enter after scanning.')" choice || :
+  fi
  fi
 }

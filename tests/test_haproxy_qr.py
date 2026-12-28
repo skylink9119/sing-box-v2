@@ -1,4 +1,4 @@
-"""Isolated tests for read-only HAProxy → Shadowrocket export on the entry host."""
+"""Read-only HAProxy exports for Shadowrocket and v2rayN on the entry host."""
 import base64
 import json
 import shlex
@@ -191,3 +191,105 @@ LANGUAGE_CHOICE=zh_CN;set -x;main'''
         for item, data in ((13,'entry.example\n1\n'),(14,'')):
             result = self.run_qr(data, 'terminal_qr(){ cat >/dev/null;return 1; };haproxy_menu '+str(item), ok=False)
             self.assertNotIn(self.key_b, result.stdout+result.stderr)
+
+    def desktop_link(self, data, command='haproxy_menu 15'):
+        before = self.snapshot()
+        cmd = self.prefix + 'terminal_qr(){ return 1; };' + command
+        result = self.shell(cmd, input=data)
+        self.assertEqual(before, self.snapshot())
+        lines = result.stdout.splitlines()
+        links = [line for line in lines if line.startswith(('vless://', 'hysteria2://'))]
+        self.assertEqual(len(links), 1)
+        uri = links[0]
+        self.assertFalse(any(c.isspace() or not c.isprintable() for c in uri))
+        self.assertIn('Ctrl+V', result.stdout)
+        rest = result.stdout.replace(uri, '', 1) + result.stderr
+        for secret in (self.node['uuid'], self.key_b, self.public, self.uuid, self.uri):
+            if secret:
+                self.assertNotIn(secret, rest)
+        return uri
+
+    def test_v2rayn_saved_matches_shadowrocket_and_preserves_b(self):
+        self.configure('1')
+        self.rules()
+        self.saved()
+        self.shell('exports >/dev/null')
+        uri = self.desktop_link('entry.example\n\n')
+        u = urllib.parse.urlsplit(uri)
+        self.assertEqual(u.netloc, self.node['uuid'] + '@entry.example:9443')
+        self.assertEqual(urllib.parse.unquote(u.fragment), self.rule['name'] + ' · HAProxy 9443')
+        self.assertEqual(dict(urllib.parse.parse_qsl(u.query)), dict(
+            encryption='none', flow='xtls-rprx-vision', security='reality', type='tcp',
+            sni='node.example', fp='ios', pbk=self.key_b, sid='abcdef12'))
+        mobile = self.inspect_uri(self.run_qr('entry.example\n1\n'), 'entry.example', 9443)
+        self.assertEqual(warp.relay_parse(uri), warp.relay_parse(mobile))
+        self.assertNotIn('landing.example', uri)
+        self.assertNotIn(self.uuid, uri)
+
+    def test_v2rayn_fresh_link_overrides_saved_credentials_for_this_export_only(self):
+        self.rules()
+        self.saved()
+        other = '00000000-0000-4000-8000-000000000123'
+        fresh = self.uri.replace(self.node['uuid'], other)
+        one = self.desktop_link('entry.example\n2\n' + fresh + '\n')
+        two = self.desktop_link('entry.example\n1\n')
+        self.assertEqual(urllib.parse.urlsplit(one).username, other)
+        self.assertEqual(urllib.parse.urlsplit(two).username, self.node['uuid'])
+
+    def test_v2rayn_haproxy_only_native_input_ipv6_and_rule_choice(self):
+        self.rules(dict(self.rule, port=7443, id='987654321abc', peer='other.example'), self.rule)
+        native = warp.shadowrocket_vless(self.node['uuid'], 'landing.example', 8443, 'B',
+                  dict(security='reality', sni='node.example', fp='ios', pbk=self.key_b, sid='abcdef12'))
+        with_ip = '2\n2606:4700:4700::1111\n'
+        for source in (native, self.uri):
+            uri = self.desktop_link(with_ip + source + '\n')
+            self.assertIn('@[2606:4700:4700::1111]:9443?', uri)
+            self.assertEqual(warp.relay_parse(uri), dict(self.node, server='2606:4700:4700::1111', server_port=9443))
+        self.assertFalse((self.base/'warp-state.json').exists())
+
+    def test_v2rayn_menu_hides_paste_and_keeps_credentials_out_of_arguments_and_trace(self):
+        self.rules()
+        code = navigation.NavigationTests.mocks(self) + '''
+python3(){ printf 'python %s\\n' "$*" >&2;builtin command python3 "$@"; }
+LANGUAGE_CHOICE=zh_CN;set -x;main'''
+        uri = self.desktop_link('d\n11\n15\nentry.example\n' + self.uri + '\n0\n0\nq\n', code)
+        self.assertEqual(warp.relay_parse(uri), dict(self.node, server='entry.example', server_port=9443))
+        for lang, title in [('zh_CN','生成 v2rayN'), ('en_US','Generate v2rayN')]:
+            menu = self.run_qr('', 'LANGUAGE_CHOICE='+lang+';haproxy_menu --menu').stdout
+            self.assertIn('15. ' + title, menu)
+            self.assertRegex(menu, r'16\. .*v2rayN')
+
+    def test_v2rayn_cancel_and_rejection_leave_no_uri(self):
+        self.run_qr('', 'haproxy_menu 16', ok=False)
+        self.rules()
+        for data, ok in [('0\n', True), ('entry.example\n\n', True),
+                         ('entry.example\n'+self.uri.replace('8443','443')+'\n', False),
+                         ('entry.example\n'+self.uri+'&insecure=1\n', False)]:
+            result = self.run_qr(data, 'haproxy_menu 15', ok=ok)
+            self.assertNotIn(self.key_b, result.stdout + result.stderr)
+            self.assertFalse(any(x.startswith('vless://') for x in result.stdout.splitlines()))
+
+    def test_local_v2rayn_identical_to_existing_export_with_nat_and_hy2(self):
+        for mode in ('3', '2'):
+            self.configure(mode)
+            meta = self.base/'state.json'
+            meta.write_text(json.dumps(dict(json.loads(meta.read_text()), ip='local.example',
+                                           export_ports={'vless': 7443, 'hysteria2': 7444})))
+            self.shell('exports >/dev/null')
+            expected = (self.base/'v2rayn-nodes.txt').read_text().splitlines()[0]
+            uri = self.desktop_link('', 'haproxy_menu 16')
+            self.assertEqual(uri, expected)
+            self.assertEqual(urllib.parse.urlsplit(uri).port, 7443 if mode=='3' else 7444)
+            if mode == '2':
+                self.assertIn('pinSHA256=', uri)
+                self.assertIn('insecure=0', uri)
+
+    def test_local_v2rayn_reports_existing_relay_without_switching(self):
+        self.configure('1')
+        p = self.config/'config.json'
+        config = json.loads(p.read_text())
+        config['route']['final'] = 'skybyte-relay'
+        p.write_text(json.dumps(config))
+        r = self.run_qr('', 'haproxy_menu 16')
+        self.assertIn('d → 10 → 4', r.stdout)
+        self.assertIn('vless://' + self.uuid + '@', r.stdout)

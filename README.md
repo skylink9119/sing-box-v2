@@ -20,7 +20,7 @@
 
 ---
 
-# SKYBYTE Manager v3.2.2
+# SKYBYTE Manager v3.2.3
 
 在使用 systemd 的 Debian 或 Ubuntu VPS 上，以 root 运行本地文件 `bash singbox-v2.sh`，下次输入 `sb` 即可。短命令下载的是线上发布版，版本可能与本地文件不同。
 
@@ -158,13 +158,13 @@ bash singbox-v2.sh --check-port VPS_IP_OR_DOMAIN 443
 
 <!-- SKYBYTE_INSTALL_COMMAND_START -->
 ```bash
-(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.2.2/bootstrap.sh' -o "$f"; printf '%s  %s\n' 'b04ee2f80bb728b60b4fb7d3c8f39cb15a811dca57a013eb78ea034a3445fb72' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
+(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.2.3/bootstrap.sh' -o "$f"; printf '%s  %s\n' 'b812072433bbbdd7c5a2b669cb97d4db87a7883bc68b2fee6ef43cbbc98d2bff' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
 ```
 <!-- SKYBYTE_INSTALL_COMMAND_END -->
 
 详细的系统检查、错误提示和临时文件清理由 [`bootstrap.sh`](bootstrap.sh) 处理。安装或下载失败会停止，并保留后续语言选择和菜单输入。缺少 `curl` 时，需要可用的 APT 软件源。
 
-上述命令固定下载 v3.2.2 的引导文件，先核对 SHA-256，再运行。请从可信来源复制完整命令。发布前可以在源码目录运行 `python3 scripts/build.py --check` 检查构建。
+上述命令固定下载 v3.2.3 的引导文件，先核对 SHA-256，再运行。请从可信来源复制完整命令。发布前可以在源码目录运行 `python3 scripts/build.py --check` 检查构建。
 
 </details>
 
@@ -432,7 +432,7 @@ HY2 支持上下行 Mbps、`ignore_client_bandwidth` 与 Salamander 混淆，服
 
 ```bash
 python3 scripts/build.py --check
-python3 scripts/package_release.py --output /tmp/skybyte-release-3.2.2
+python3 scripts/package_release.py --output /tmp/skybyte-release-3.2.3
 ```
 
 打包只包含 `bootstrap.sh` 启动命令、安装入口、完整脚本、公开规则列表及SHA256SUMS，不发布运行时配置或凭据。
@@ -505,23 +505,25 @@ openssl x509 -in /root/landing-hy2-ca.pem -noout -fingerprint -sha256
 入口 **d → 11「HAProxy TCP 透传」**，本菜单 **12「使用说明」**。适用于 A 有较好的接入线路、B 使用 TCP 节点的中转场景，例如 **VLESS + Reality + Vision** 或已有 **Trojan**。A 可以只运行 HAProxy；此模式不要求 A 安装 sing-box 节点。
 
 ```text
-手机 → A 的 HAProxy TCP 转发 → B 的节点 → 网站
+手机或电脑 → A 的 HAProxy TCP 转发 → B 的节点 → 网站
 ```
 
 1. **在 B 准备节点。** 本脚本可以安装 Reality/Vision；已有其他工具部署的 Trojan/TCP 节点也可使用。B 保持直连出口以保留住宅 IP，放行来自 A 的实际 TCP 节点端口。
 2. **在 A 添加转发。** 进入 **d → 11 → 1**，填写名称、A 监听 IP 和转发端口、B 的 IP/域名和节点 TCP 端口。默认 A 为 `0.0.0.0:8443`、B 端口为 `443`；IPv6 监听可填 `::`，仅接收 IPv6。每个转发端口一条规则，最多 16 条，回车使用默认名称。
 3. **输入 `y` 启用。** 检查端口占用、托管 TCP 节点预留端口、明显本机回环和 B 的 TCP 可达性，经 `haproxy -c` 校验后应用。失败保留原配置；服务重启失败恢复原配置与启停、自启状态。修改已有规则会短暂中断 HAProxy 转发连接。启用 UFW 时尝试放行新增 TCP 端口，云防火墙需手动放行。
-4. **用小火箭分别导入两个节点。** 在 A 上运行 `sb`，进入 **d → 11**，按下表选取二维码。若 B 运行 Trojan，可手动复制 B 的节点，只把连接地址和端口改成 A 的公网地址及转发端口，保留 B 的认证、SNI 与证书验证。自签名证书仍需在手机端安全信任。
-5. **分别验证出口。** 在手机上选中刚导入的节点，重连后访问 IP 查询页。确认 A 的原节点和透传节点分别使用预期出口。
+4. **分别导入两个节点。** 在 A 上运行 `sb`，进入 **d → 11**。手机用小火箭扫码。电脑端请复制终端中单独显示的完整链接，在 v2rayN 主窗口按 **Ctrl+V** 导入。若 B 运行 Trojan，可手动复制 B 的节点，只把连接地址和端口改成 A 的公网地址及转发端口，保留 B 的认证、SNI 与证书验证。自签名证书仍需在手机端安全信任。
+5. **分别验证出口。** 在客户端选中刚导入的节点，重连后访问 IP 查询页。确认 A 的原节点和透传节点分别使用预期出口。
 
-| 在 A 上选择 | 二维码内容 | 何时使用 |
+| 在 A 上选择 | 显示内容 | 何时使用 |
 | --- | --- | --- |
 | **13　生成小火箭透传二维码** | A 的公网地址和规则端口，配合 B 的 VLESS + Reality + Vision 认证参数 | 经 A 的 HAProxy 连接到 B。备注含规则名和入口端口 |
 | **14　查看本机主节点二维码与出站状态** | 与 `b → 4` 的首个本机节点一致，优先 Reality，只有 HY2 时显示 HY2 | 连接 A 的原主节点。菜单提示当前出站方式 |
+| **15　生成 v2rayN 透传链接** | 一条标准 `vless://` 链接，与选项 13 使用同一条 TCP 线路 | 电脑连接 A 的转发端口，使用 B 的 Reality 和 Vision 参数 |
+| **16　查看本机 v2rayN 链接与出站状态** | 与 `b → 1` 中 v2rayN 的首条链接一致，保留已设置的公网导出端口 | 电脑连接 A 的原主节点，核对当前出站方式 |
 
-**选 13 时**，只有一条规则会自动选中，多条时按序号选择。核对 A 的公网 IP 或域名，端口取自规则。若 `d → 10` 中保存了与 B 相同地址和端口的 Reality 节点，可回车复用，也可选 2 换用新链接。没有匹配时，请从 B 的 `b → 1` 复制原始 `vless://` 链接，在 A 的隐藏提示中粘贴。标准和小火箭专用格式均可。地址和端口需与规则一致，域名与 IP 不会联网比对。无需私钥。临时链接只在本次使用，二维码含凭据，勿公开或录屏。
+**选 13 或 15 时**，只有一条规则会自动选中，多条时按序号选择。核对 A 的公网 IP 或域名，端口取自规则。若 `d → 10` 中保存了与 B 相同地址和端口的 Reality 节点，可回车复用，也可选 2 换用新链接。没有匹配时，请从 B 的 `b → 1` 复制原始 `vless://` 链接，在 A 的隐藏提示中粘贴。标准和小火箭专用格式均可。地址和端口需与规则一致，域名与 IP 不会联网比对。无需私钥。临时链接仅本次使用。二维码和链接含凭据，请勿公开或录屏。
 
-**两条线路可以同时在线。** 13 和 14 只读配置，在终端生成二维码，保留原有地址、监听端口、转发规则、订阅及服务状态。A 仅部署 HAProxy 时依然可以选 13。若 A 原来使用全局中转，两条线路可能共用 B 的出口。确认透传可用后，若需要 A 的节点直出，可在 A 选择 `d → 10 → 4`。该操作会改变所有相关节点的出站并短暂重启服务，独立 HAProxy 转发继续运行。无需修改 B 的 NAT 导出设置。
+**两条线路可以同时在线。** 选项 13 至 16 只在终端显示二维码或链接，保留原有地址、监听端口、转发规则、导出文件、订阅及服务状态。A 仅部署 HAProxy 时依然可以选 13 和 15。若 A 原来使用全局中转，两条线路可能共用 B 的出口。确认透传可用后，若需要 A 的节点直出，可在 A 选择 `d → 10 → 4`。该操作会改变所有相关节点的出站并短暂重启服务，独立 HAProxy 转发继续运行。无需修改 B 的 NAT 导出设置。
 
 这是 TCP 字节透传，不终止 TLS，不新增 `insecure` 或 PROXY 协议头。**不支持 HY2/QUIC/原生 UDP**；TCP 节点内封装的 UDP 取决于 B 和客户端支持。HY2 中转继续使用 **d → 10** 的 sing-box 模式。TCP 可达性检测不验证节点认证、流媒体解锁或实际速度；请用客户端实测。域名落地会动态解析，DNS 别名不能指向 A 的任意转发入口，跨机器也应避免转发循环。目标必须是自己控制、具有节点认证的可信 B。
 

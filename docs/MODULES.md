@@ -81,7 +81,7 @@ available for development/tests; the VPS receives the same standalone Bash layou
 
 ### 离线二维码
 
-`modules/haproxy_qr.sh` 提供两条只读路径。菜单 13 从 `src/haproxy.py` 获取已校验的规则，通过 `src/relay_qr.py` 核对 B 的链接或已保存的落地参数。菜单 14 用 `client_payload primary-qr` 在写入导出文件之前返回本机首个节点及其出站状态。两条路径共用 `src/shadowrocket.py` 的 VLESS 编码器和 `terminal_qr`。临时链接通过管道传入，避免写入 HAProxy 的状态及备份。
+`modules/haproxy_qr.sh` 提供两条只读路径。菜单 13 和 15 从 `src/haproxy.py` 获取已校验的规则，通过 `src/relay_qr.py` 核对 B 的链接或已保存的落地参数。菜单 14 和 16 通过 `client_payload` 在写入导出文件之前返回本机首个节点及其出站状态。`src/shadowrocket.py` 和 `src/v2rayn.py` 分别负责小火箭和标准 Reality 链接编码。小火箭链接经管道送入 `terminal_qr`，v2rayN 链接在终端单独显示一行。临时输入不写入 HAProxy 的状态及备份。
 
 `lib/qr.sh` 接收标准输入并优先调用现有的 `qrencode`。没有该命令时，`src/terminal_qr.py` 通过文件描述符 3 读取原始链接字节，用上下半格字符在终端绘制二维码，四周保留四个模块的空白边界。生成过程不调用包管理器、在线接口或临时图片文件。
 

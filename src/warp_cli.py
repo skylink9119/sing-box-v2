@@ -5,13 +5,13 @@ if __name__=='__main__':
     elif action=='reconcile':
         s=read_state(base)
         if s:switch(base,conf,binary,s['mode'],s['port'],s['udp'],s['domains'],s.get('relay') if s.get('provider')=='relay' else None)
-    elif action in ('relay_qr_info', 'relay_qr'):
+    elif action in ('relay_qr_info', 'relay_qr', 'relay_v2rayn'):
         try:
             qr_action(base, action, args)
         except QrTargetMismatch:
             raise SystemExit('落地地址或端口与规则 B 不一致。请核对规则和 B 的原始链接。 / Endpoint mismatch. Check the rule and original B link.') from None
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError, OSError):
-            raise SystemExit('无法生成二维码。请使用 B 的完整 VLESS Reality + Vision TCP 链接并保留 TLS 验证。 / Use B’s complete VLESS Reality + Vision TCP link with TLS verification enabled.') from None
+            raise SystemExit('请使用 B 的完整 VLESS Reality + Vision TCP 链接并保留 TLS 验证。 / Use B’s complete VLESS Reality + Vision TCP link with TLS verification enabled.') from None
     elif action.startswith('relay_'):
         try:
             if action=='relay_prepare':atomic(args[1],{'owner':RELAY_OWNER,'schema':1,'outbound':relay_import(args[0],args[2])})

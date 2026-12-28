@@ -32,6 +32,7 @@ RELAY_OWNER='SKYBYTE relay profile v1'
 # @include warp_routing.py
 
 # @include shadowrocket.py
+# @include v2rayn.py
 # @include relay_qr.py
 
 # @include warp_gateway.py

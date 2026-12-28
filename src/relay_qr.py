@@ -91,4 +91,5 @@ def qr_action(base, action, args):
     query = dict(security='reality', sni=tls['server_name'], fp=tls['utls']['fingerprint'],
                  pbk=reality['public_key'], sid=reality.get('short_id', ''))
     label = f'{name} · HAProxy {number}'
-    print(shadowrocket_vless(node['uuid'], host, int(number), label, query), end='')
+    encode = v2rayn_reality if action == 'relay_v2rayn' else shadowrocket_vless
+    print(encode(node['uuid'], host, int(number), label, query), end='')

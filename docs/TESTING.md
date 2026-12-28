@@ -1,10 +1,10 @@
-## v3.2.2
+## v3.2.3
 
 Run `python3 scripts/build.py --check`, `bash singbox-v2.sh --self-check` and `python3 -m unittest discover -s tests -v`. Set SING_BOX_BIN, XRAY_BIN, MIHOMO_BIN and HAPROXY_BIN to local binaries for the corresponding integration tests. Keep test binaries outside PATH. Use scripts/ci.sh only inside the disposable Linux container described in CI.
 
 The navigation, upgrade, wizard and reliability suites cover quick install, cancellation, SSH detection, preservation of old files, token separation, TLS delivery and rollback.
 
-Run `python3 -m unittest discover -s tests -p 'test_haproxy_qr.py' -v` to test both local and passthrough QR paths. The fixtures compare file contents and modification times, deny service changes and check identity, TLS, endpoint matching, hidden input, cancellation and egress notices. Use two independent clients to verify actual exits after deployment. QR generation alone cannot verify a phone or network path.
+Run `python3 -m unittest discover -s tests -p 'test_haproxy_qr.py' -v` to test the local and passthrough QR codes and v2rayN links. Check that option 15 matches option 13 after decoding, and option 16 matches the primary v2rayN export, including NAT ports and HY2 pins. The fixtures compare file contents and modification times, deny service changes and check identity, TLS, endpoint matching, hidden input, cancellation and egress notices. Use two independent clients to verify actual exits after deployment. Verify imports in Shadowrocket and v2rayN on the intended network.
 
 ## Historical results for earlier releases
 

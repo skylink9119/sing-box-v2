@@ -10,7 +10,7 @@ exports() (
  client_payload exports
 )
 client_payload(){
- case $1 in exports|primary-qr) ;; *) return 1;; esac
+ case $1 in exports|primary-qr|primary-v2rayn) ;; *) return 1;; esac
  python3 - "$META" "$BASE" "$CONF" "${LANGUAGE_CHOICE:-zh_CN}" "$1" <<'PY'
 import copy,ipaddress,base64,json,os,sys,urllib.parse,subprocess,plistlib,uuid,re,tempfile
 s=json.load(open(sys.argv[1]));base=sys.argv[2];ip=s['ip']
@@ -43,7 +43,8 @@ if 'hysteria2' in inbound and self_signed:
  cert_pem=open(s['cert_path']).read()
  fingerprint=hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert_pem)).hexdigest()
 authority_ip='['+ip+']' if ':' in ip else ip
-v='vless://{}@{}:{}?{}#{}'.format(s.get('uuid',''),authority_ip,vp,urllib.parse.urlencode({'encryption':'none','flow':'xtls-rprx-vision','security':'reality','sni':sni,'fp':'chrome','pbk':s.get('public_key',''),'sid':s.get('sid',''),'type':'tcp'}),urllib.parse.quote(reality_name,safe=''))
+# @include v2rayn.py
+v=v2rayn_reality(s.get('uuid',''),ip,vp,reality_name,dict(sni=sni,fp='chrome',pbk=s.get('public_key',''),sid=s.get('sid','')))
 hy2_extra={}
 if 'hysteria2' in inbound and inbound['hysteria2'].get('obfs'):
  ob=inbound['hysteria2']['obfs'];hy2_extra={'obfs':ob['type'],'obfs-password':ob['password']}
@@ -57,8 +58,8 @@ def native_link(link, name):
  q=dict(urllib.parse.parse_qsl(u.query))
  return shadowrocket_vless(u.username,u.hostname,u.port,name,q)
 
-if sys.argv[5]=='primary-qr':
- # Early return before all export file writes. Prefer the same first node as b → 4.
+if sys.argv[5] in ('primary-qr','primary-v2rayn'):
+ # Show only the primary node, before all export file writes.
  if not links:raise SystemExit(tr('本机没有 Reality 或 HY2 节点。','No local Reality or HY2 node.'))
  route=config.get('route',{})
  final=route.get('final')
@@ -66,7 +67,7 @@ if sys.argv[5]=='primary-qr':
  elif final=='direct' and not route.get('rules') and any(o.get('tag')=='direct' and o.get('type')=='direct' for o in config.get('outbounds',[])):status='direct'
  else:status='custom'
  print(status)
- print(native_link(links[0],link_names[0]),end='')
+ print(links[0] if sys.argv[5]=='primary-v2rayn' else native_link(links[0],link_names[0]),end='')
  sys.exit(0)
 argo=None;argo_note=None;argo_name=node_name+'-Argo'
 argo_state=os.path.join(base,'argo-state.json');argo_conf=os.path.join(base,'argo-server.json')
