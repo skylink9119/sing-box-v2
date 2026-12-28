@@ -52,3 +52,6 @@ printf '%s\n' 'ba3ce607747a07f948fc35780e108a4a7c7f552a38b9bd4d115f313ebcb89c20 
 gzip -d work/tools/mihomo.gz
 chmod 755 work/tools/mihomo
 SING_BOX_BIN="$PWD/work/tools/sing-box" XRAY_BIN="$PWD/work/tools/xray" MIHOMO_BIN="$PWD/work/tools/mihomo" python3 -m unittest discover -s tests -v
+# The host runner checks the legacy optional artifact path after Docker exits.
+# Allow traversal of the CI directory only. The downloaded tools remain private.
+chmod 711 work
