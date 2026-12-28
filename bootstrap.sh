@@ -26,7 +26,7 @@
  if [[ -s $installer ]] && head -n 1 "$installer" | grep -Fxq '#!/usr/bin/env bash' && bash -n "$installer";then :;else
   printf 'Invalid installer download / 安装脚本为空或格式错误，已停止执行\n' >&2;exit 1
  fi
- if ! printf '%s  %s\n' '8eee853e40c3c9f1a2d167571e145d7333dce6eab43f5522f0f1a562492b7231' "$installer" | sha256sum -c - >/dev/null;then
+ if ! printf '%s  %s\n' '2a5fe9e30f05810582c4afd8cf1309e96a5cbaa222d3f3afe41fd6e8c65e0cd8' "$installer" | sha256sum -c - >/dev/null;then
   printf 'Installer SHA256 mismatch / 安装脚本 SHA256 校验失败，已停止执行\n' >&2;exit 1
  fi
  bash "$installer" "$@"

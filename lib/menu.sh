@@ -164,7 +164,7 @@ dispatch_action(){
  node_ports) change_node_ports;;
  port_diagnostics) port_diagnostics_menu "$@";;
  xhttp) xhttp_menu "$@";;
- argo) argo_manager "$@";; nodes) view_all_nodes;; node_parameters) report_output view_all_parameters;; subscription) subscription;; rename) rename_node;; qr) shadowrocket_qr;;
+ argo) argo_manager "$@";; nodes) view_all_nodes;; node_parameters) report_output view_all_parameters;; subscription) subscription;; rename) rename_node;; qr) shadowrocket_qr "$@";;
  service) service_manager "$@";; logs) report_output journalctl -u sing-box -n 80 --no-pager;; argo_status) report_output argo_status;;
  automatic_setup) automatic_setup;;
  initialize) initialize_server;; firewall) firewall "$@";; audit) report_output firewall_audit;; bbr) bbr;; hop) hop "$@";; traffic) traffic "$@";;

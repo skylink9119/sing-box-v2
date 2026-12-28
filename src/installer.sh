@@ -28,7 +28,7 @@ installer_dependencies(){
 }
 # @include lib/upgrade.sh
 installer_guard(){
- upgrade_guard || return 1
+ upgrade_guard /etc/systemd/system || return 1
  [[ ! -L $MANAGER_DIR && ( ! -e $MANAGER_DIR || -d $MANAGER_DIR ) && ! -L $MANAGER_TARGET && ! -L $MANAGER_LOCK && ( ! -e $MANAGER_LOCK || -f $MANAGER_LOCK ) ]] || { err 'Unsafe installer path / 安装路径异常'; return 1; }
  if [[ -e $MANAGER_TARGET ]];then
   if [[ ! -f $MANAGER_TARGET ]] || ! grep -q '^# SKYBYTE Manager V2.1 community manager;' "$MANAGER_TARGET";then err 'Existing file is not SKYBYTE Manager / 已有文件不属于 SKYBYTE Manager';return 1;fi
