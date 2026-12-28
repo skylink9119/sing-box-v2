@@ -33,10 +33,6 @@ class FeaturesTest(unittest.TestCase):
     script=manager.ManagerTest.script
     shell=manager.ManagerTest.shell
     configure=manager.ManagerTest.configure
-    user_setup=manager.ManagerTest.user_setup
-    add_user=manager.ManagerTest.add_user
-    user_db=manager.ManagerTest.user_db
-    save_user_db=manager.ManagerTest.save_user_db
     prepare_legacy_timer=manager.ManagerTest.prepare_legacy_timer
     prepare_uninstall=manager.ManagerTest.prepare_uninstall
     prepare_argo=manager.ManagerTest.prepare_argo
@@ -71,18 +67,6 @@ class FeaturesTest(unittest.TestCase):
         self.assertEqual(cfg['route']['final'],'skybyte-warp');self.assertNotIn('network',cfg['outbounds'][-1])
         self.switch('direct');self.assertEqual(json.loads((self.config/'config.json').read_text()),original)
 
-    def test_warp_existing_and_new_users_share_gateway_without_quota_changes(self):
-        self.user_setup(3);a=self.add_user();before=self.user_db()
-        self.switch();b=self.add_user('Bob')
-        for uid in (a,b):
-            cfg=json.loads((self.base/'users'/uid/'server.json').read_text())
-            self.assertEqual(cfg['outbounds'][-1]['server_port'],40000)
-            self.assertEqual(cfg['experimental']['clash_api']['external_controller'].split(':')[0],'127.0.0.1')
-        self.assertEqual(self.user_db()['users'][0],before['users'][0])
-        self.switch('direct')
-        self.assertEqual(json.loads((self.base/'users'/b/'server.json').read_text())['outbounds'],[{'type':'direct','tag':'direct'}])
-        self.assertNotEqual(self.user_db()['users'][0]['api_secret'],self.user_db()['users'][1]['api_secret'])
-
     def test_warp_refuses_custom_routing_and_symlink_state_without_writes(self):
         self.configure('2');self.switch();p=self.config/'config.json';cfg=json.loads(p.read_text());cfg['route']['final']='custom';p.write_text(json.dumps(cfg))
         before=p.read_bytes();state=(self.base/'warp-state.json').read_bytes()
@@ -92,10 +76,10 @@ class FeaturesTest(unittest.TestCase):
         self.assertNotEqual(self.shell('warp_engine guard',ok=False).returncode,0)
 
     def test_warp_validates_every_candidate_before_any_config_commit(self):
-        self.user_setup();a=self.add_user();cfg=(self.config/'config.json').read_bytes();user=(self.base/'users'/a/'server.json').read_bytes()
+        self.configure();cfg=(self.config/'config.json').read_bytes()
         self.bin.write_text('#!/bin/sh\nexit 1\n')
         self.assertNotEqual(self.shell('warp_engine switch restricted 40000 false netflix.com',ok=False).returncode,0)
-        self.assertEqual(cfg,(self.config/'config.json').read_bytes());self.assertEqual(user,(self.base/'users'/a/'server.json').read_bytes())
+        self.assertEqual(cfg,(self.config/'config.json').read_bytes())
         self.assertFalse((self.base/'warp-state.json').exists())
 
     def test_warp_domain_list_rejects_commands_and_control_characters(self):
@@ -374,28 +358,6 @@ warp_install_client
 
     @unittest.skipUnless(manager.SB,'sing-box required for real routing')
 
-    @unittest.skipUnless(manager.SB,'sing-box required for per-user WARP routing')
-    def test_real_hy2_users_are_metered_while_using_shared_proxy(self):
-        target,payload=self.http_fixture();upstream,hits=self.socks_fixture();self.user_setup(2,'2',real=True)
-        self.switch('global',False,upstream);a=self.add_user('Alice');b=self.add_user('Bob')
-        self.shell('users_export '+a+' >/dev/null')
-        worker=subprocess.Popen([manager.BASH,'-c',self.script('users_engine watch')],stdout=subprocess.PIPE,stderr=subprocess.PIPE)
-        def cleanup():
-            if worker.poll() is None:worker.terminate()
-            try:worker.communicate(timeout=15)
-            except subprocess.TimeoutExpired:worker.kill();worker.communicate(timeout=5)
-        self.addCleanup(cleanup)
-        deadline=time.monotonic()+8
-        while time.monotonic()<deadline and not all(u.get('running') for u in self.user_db()['users']):time.sleep(.1)
-        self.assertTrue(all(u.get('running') for u in self.user_db()['users']))
-        cfg=json.loads((self.base/'users'/a/'sing-box-client.json').read_text());listen=manager.port();cfg['inbounds'][0]['listen_port']=listen
-        path=self.root/'hy2-client.json';path.write_text(json.dumps(cfg));self.start_engine(path)
-        result=self.request(listen,'http://127.0.0.1:'+str(target));self.assertEqual(result.stdout,payload,result.stderr)
-        deadline=time.monotonic()+5
-        while time.monotonic()<deadline and self.user_db()['users'][0]['download']<len(payload):time.sleep(.1)
-        self.assertGreaterEqual(self.user_db()['users'][0]['download'],len(payload));self.assertEqual(self.user_db()['users'][1]['download'],0)
-        self.assertIn('127.0.0.1',hits)
-
     @unittest.skipUnless(manager.SB,'sing-box required for real WireGuard gateway')
     def test_native_wireguard_shared_gateway_forwards_local_http(self):
         target,payload=self.http_fixture()
@@ -442,13 +404,12 @@ warp_install_client
                 client.sendto(packet,(address,relay_port))
                 self.assertTrue(client.recv(4096).endswith(b'WG-UDP'))
 
-    def test_warp_backup_restore_reconciles_accounts_created_after_snapshot(self):
-        self.user_setup(3);a=self.add_user();snapshot=Path(self.shell('systemctl(){ return 1; };backup').stdout.strip())
-        self.switch('global');b=self.add_user('Bob');before=self.user_db()
+    def test_warp_backup_restores_direct_route(self):
+        self.configure();snapshot=Path(self.shell('systemctl(){ return 1; };backup').stdout.strip())
+        self.switch('global')
         self.shell('warp_engine restore '+shlex.quote(str(snapshot)))
         self.assertFalse((self.base/'warp-state.json').exists())
-        for uid in (a,b):self.assertEqual(json.loads((self.base/'users'/uid/'server.json').read_text())['route']['final'],'direct')
-        self.assertEqual(before,self.user_db())
+        self.assertEqual(json.loads((self.config/'config.json').read_text())['route']['final'],'direct')
 
     def test_hopping_generated_iptables_script_cleans_only_its_chain(self):
         self.configure('2')
@@ -539,19 +500,17 @@ case "$*" in
         r=self.shell('systemctl(){ echo BAD_STOP; };hop_disable',ok=False)
         self.assertNotEqual(r.returncode,0);self.assertNotIn('BAD_STOP',r.stdout);self.assertTrue(unit.exists())
 
-    def test_restore_native_gateway_snapshot_keeps_new_user_usage(self):
-        self.user_setup(3);a=self.add_user();f,_=self.profile()
+    def test_restore_native_gateway_snapshot(self):
+        self.configure();f,_=self.profile()
         self.shell('warp_engine gateway '+shlex.quote(str(f))+' 40000')
         unit=self.root/'systemd'/'skybyte-warp-gateway.service'
         unit.write_text('Description=SKYBYTE managed WARP gateway\nExecStart='+str(self.bin)+' run -c '+str(self.base/'warp-gateway.json')+'\n')
         self.switch();original=(self.base/'warp-gateway.json').read_bytes()
         snap=Path(self.shell('systemctl(){ return 0; };backup').stdout.strip())
-        self.switch('global');b=self.add_user('Bob');before=self.user_db()
+        self.switch('global')
         f,_=self.profile();self.shell('warp_engine gateway '+shlex.quote(str(f))+' 40001')
         r=self.shell('systemctl(){ echo "$*"; };warp_restore_snapshot '+shlex.quote(str(snap)))
         self.assertIn('enable --now skybyte-warp-gateway.service',r.stdout)
         self.assertEqual(original,(self.base/'warp-gateway.json').read_bytes())
-        self.assertEqual(before,self.user_db())
-        for uid in (a,b):
-            cfg=json.loads((self.base/'users'/uid/'server.json').read_text())
-            self.assertEqual(cfg['route']['final'],'direct');self.assertEqual(cfg['outbounds'][-1]['server_port'],40000)
+        cfg=json.loads((self.config/'config.json').read_text())
+        self.assertEqual(cfg['route']['final'],'direct');self.assertEqual(cfg['outbounds'][-1]['server_port'],40000)

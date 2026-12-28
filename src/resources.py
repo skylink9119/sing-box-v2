@@ -1,4 +1,4 @@
-"""Read-only managed-core memory snapshots and conservative account planning."""
+"""Read-only process and memory snapshots for sing-box and Xray."""
 from pathlib import Path
 import re
 import subprocess
@@ -12,16 +12,14 @@ def processes(text, base, binary):
     """Select exact managed executable/config prefixes; never expose argv."""
     prefix = str(binary) + ' run -c '
     xhttp_prefix = str(base / 'xhttp-core/xray') + ' run -config '
-    users = str(base / 'users') + '/'
     result = []
     for line in text.splitlines():
         fields = line.split(None, 2)
         if (len(fields) != 3 or not fields[0].isdigit() or not fields[1].isdigit()
                 or not fields[2].startswith((prefix, xhttp_prefix))):
             continue
-        config = fields[2][len(xhttp_prefix if fields[2].startswith(xhttp_prefix) else prefix):]
         result.append({'pid': int(fields[0]), 'rss': int(fields[1]),
-                       'account': config if config.startswith(users) else None})
+                       'core': 'Xray' if fields[2].startswith(xhttp_prefix) else 'sing-box'})
     return result
 
 
@@ -104,32 +102,16 @@ def pss_snapshot(records, proc=Path('/proc')):
     return sum(values) if values else None
 
 
-def capacity(records, total, available):
-    """Heuristic only: reserve 25%/256 MiB and budget twice maximum user RSS."""
-    users = [row for row in records if row['account']]
-    if not users or total is None or available is None or total <= 0:
-        return None
-    largest = max(row['rss'] for row in users)
-    if largest <= 0:
-        return None
-    reserve = max(256 * MIB_KIB, (total + 3) // 4)
-    budget = largest * 2
-    additional = max(0, available - reserve) // budget
-    # Account management supports at most 100 accounts. This is not a new limit.
-    running = len({row['account'] for row in users})
-    return reserve, budget, min(max(0, 100 - running), additional)
-
-
 def render(records, total, available, limited, pss, en):
     def label(zh, english):
         return english if en else zh
-    users = [row for row in records if row['account']]
-    lines = [label('sing-box 进程数 / RSS：', 'sing-box processes / RSS: ') +
-             f"{len(records)} / {sum(row['rss'] for row in records)/MIB_KIB:.1f} MiB",
-             label('受限用户进程数 / RSS：', 'Quota user processes / RSS: ') +
-             f"{len(users)} / {sum(row['rss'] for row in users)/MIB_KIB:.1f} MiB",
-             label('运行受限账号数：', 'Running quota accounts: ') +
-             str(len({row['account'] for row in users}))]
+    lines = []
+    for core in ('sing-box', 'Xray'):
+        rows = [row for row in records if row['core'] == core]
+        if core == 'Xray' and not rows:
+            continue
+        lines.append(core + label(' 进程数 / RSS：', ' processes / RSS: ') +
+                     f"{len(rows)} / {sum(row['rss'] for row in rows)/MIB_KIB:.1f} MiB")
     if pss is not None:
         lines.append(label('核心合计 PSS（按比例计入共享页）：', 'Core PSS (shared pages apportioned): ') + f'{pss/MIB_KIB:.1f} MiB')
     else:
@@ -137,20 +119,13 @@ def render(records, total, available, limited, pss, en):
     if total is not None and available is not None:
         lines.append(label('可用 / 有效总内存：', 'Available / effective total RAM: ') + f'{available/MIB_KIB:.1f} / {total/MIB_KIB:.1f} MiB')
     else:
-        lines.append(label('可用内存：未知，不估算新增账号容量。', 'Available RAM unknown; no additional-account estimate.'))
+        lines.append(label('可用内存未知。', 'Available RAM unknown.'))
     if limited:
-        lines.append(label('已按可见 cgroup 内存限制收紧可用预算。', 'Budget constrained by visible cgroup memory limits.'))
-    estimate = capacity(records, total, available)
-    if estimate is None:
-        lines.append(label('容量估算：数据不足，请先运行一个受限账号后观察。', 'Capacity estimate: insufficient data; observe a running quota account first.') if not users else label('容量估算：内存或进程样本不完整，暂不估算。', 'Capacity estimate: incomplete memory/process samples; no estimate.'))
-    else:
-        reserve, budget, additional = estimate
-        lines += [label('保留余量（总内存 25%，至少 256 MiB）：', 'Reserved headroom (25%, at least 256 MiB): ') + f'{reserve/MIB_KIB:.1f} MiB',
-                  label('每新增账号参考预算（当前最大账号 RSS × 2）：', 'Budget per new account (largest current user RSS × 2): ') + f'{budget/MIB_KIB:.1f} MiB',
-                  label('可增加的运行账号参考数（仅内存）：', 'Additional running-account estimate (memory only): ') + str(additional)]
-        if not additional:
-            lines.append(label('余量不足，建议先减少运行账号或升级内存。', 'Insufficient headroom; reduce running accounts or add RAM first.'))
-    lines.append(label('这是当前快照与经验估算；连接数、HY2 缓冲和流量负载会增加占用，不能保证承载人数。', 'Snapshot and heuristic only: connections, HY2 buffers and traffic add memory; account capacity is not guaranteed.'))
+        lines.append(label('已计入可见的 cgroup 内存限制。', 'Visible cgroup memory limits applied.'))
+    if total and available is not None:
+        lines.append(label('可用内存占比：', 'Available RAM: ') + f'{available / total:.1%}')
+        if available < max(256 * MIB_KIB, total // 4):
+            lines.append(label('内存余量不足，建议检查进程占用。', 'Insufficient headroom. Check process memory use.'))
     return '\n'.join(lines)
 
 

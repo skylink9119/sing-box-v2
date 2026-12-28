@@ -53,6 +53,7 @@ manager_rollback(){
  return 1
 }
 manager_update_apply() (
+ upgrade_guard "$SYSTEMD_DIR" || return 1
  local candidate=$1 version=$2 snapshot=$3 path unit item committed=false published=false
  local -a targets=("$MANAGER_LIB") paused=()
  for path in "$MANAGER_LIB" "$MANAGER_BIN";do
@@ -65,7 +66,7 @@ manager_update_apply() (
   fi
  done
  bash -n "$candidate" && [[ $(bash "$candidate" --self-check) == "$version" ]] || return 1
- users_guard && argo_guard && online_guard || return 1
+ argo_guard && online_guard || return 1
  mkdir -m 700 "$snapshot" || return 1
  for path in "${targets[@]}";do
   if [[ -f $path ]];then cp -p "$path" "$snapshot/${path##*/}" || return 1;fi
@@ -74,7 +75,7 @@ manager_update_apply() (
  trap 'exit 130' INT
  trap 'exit 143' TERM
  trap 'exit 129' HUP
- for item in users.json:skybyte-users.service argo-state.json:skybyte-argo-tunnel.service subscriptions.json:skybyte-subscriptions.service;do
+ for item in argo-state.json:skybyte-argo-tunnel.service subscriptions.json:skybyte-subscriptions.service;do
   unit=${item#*:}
   if [[ -f $BASE/${item%:*} ]] && systemctl is-active --quiet "$unit";then
    paused+=("$unit")
@@ -108,7 +109,7 @@ import sys
 sys.exit(0 if tuple(map(int,sys.argv[2].split('.')))>tuple(map(int,sys.argv[1].split('.'))) else 1)
 PY
  then rm -rf "$tmp"; warn "$(L '当前版本更新，不自动降级' 'Current version is newer; refusing downgrade')"; return 0; fi
- confirm "$(L '更新管理脚本？正在运行的用户配额、Argo 隧道和 HTTPS 订阅服务会短暂重启。' 'Update manager? Active quota, Argo tunnel and HTTPS subscription services will briefly restart.')" || { rm -rf "$tmp"; return 0; }
+ confirm "$(L '更新管理脚本？正在运行的Argo 隧道和 HTTPS 订阅服务会短暂重启。' 'Update manager? Active Argo tunnel and HTTPS subscription services will briefly restart.')" || { rm -rf "$tmp"; return 0; }
  digest=$(python3 - "$tmp/release.json" <<'PY'
 import json,sys
 print(next(a['digest'][7:] for a in json.load(open(sys.argv[1]))['assets'] if a['name']=='singbox-v2.sh'))
@@ -124,19 +125,6 @@ PY
  snapshot="$BASE/manager-backups/$(date +%Y%m%d-%H%M%S)-$RANDOM"
  rc=0; manager_update_apply "$tmp/candidate" "$version" "$snapshot" || rc=$?
  rm -rf "$tmp"; return "$rc"
-}
-users_summary(){
- if [[ -f $BASE/users.json ]]; then
-  users_engine summary || warn "$(L '用户数据异常，请进入用户诊断' 'Invalid user data; open diagnostics')"
-  startup_service_info "$(L '用户配额服务' 'User quota supervisor')" true skybyte-users.service
- else say '用户管理：尚未初始化' 'User management: not initialized'; fi
-}
-users_diagnostics(){
- users_guard || return 1
- report_output users_engine diagnose
- say '恢复步骤：修复配置/端口冲突后，选择启用用户；服务未启动时选择启动用户服务。' 'Recovery: fix config/port conflicts, then enable the account; start the supervisor if inactive.'
- say '日志可能含节点地址，请在本机检查，不要公开完整日志。' 'Logs may contain node addresses; inspect locally and avoid publishing full logs.'
- systemctl --no-pager status skybyte-users.service || :
 }
 resource_info(){
  require_cmd ps || { say '请安装 procps 后重试' 'Install procps and retry'; return 1; }
@@ -194,27 +182,18 @@ os.replace(tmp,p)
 PY
 }
 certificate_reload(){
- check_owned && certificate_guard && users_guard || return 1
- local identity cert key name fingerprint snap active=false admin=false
+ check_owned && certificate_guard || return 1
+ local identity cert key name fingerprint snap
  identity=$(certificate_identity) || return 1
  { IFS= read -r cert; IFS= read -r key; IFS= read -r name; } <<<"$identity"
  validate_certificate "$cert" "$key" "$name" && "$BIN" check -c "$CONF" || return 1
  fingerprint=$(openssl x509 -in "$cert" -noout -fingerprint -sha256) || return 1
  snap=$(backup) || return 1
- if systemctl is-active --quiet sing-box.service; then admin=true; fi
- if [[ -f $BASE/users.json ]] && systemctl is-active --quiet skybyte-users.service; then active=true; users_stop || return 1; fi
- if [[ -f $BASE/users.json ]]; then
-  if ! users_engine certificates || ! users_engine validate "$BIN"; then users_restore_snapshot "$snap" || :; [[ $active == true ]] || users_stop || :; return 1; fi
- fi
- if { [[ $admin == true ]] && ! { systemctl restart sing-box.service && service_healthy; }; } ||
-    { [[ $active == true ]] && ! { systemctl start skybyte-users.service && systemctl is-active --quiet skybyte-users.service; }; }; then
-  [[ $active != true ]] || users_stop || :
-  users_restore_snapshot "$snap" || :
-  [[ $active == true ]] || users_stop || :
-  err "$(L '重载失败，已尝试恢复用户证书；请检查主服务' 'Reload failed; attempted user certificate rollback; inspect main service')"; return 1
+ if systemctl is-active --quiet sing-box.service && ! { systemctl restart sing-box.service && service_healthy; };then
+  err "$(L "重载失败，请检查主服务。备份：$snap" "Reload failed. Inspect the main service. Backup: $snap")"
+  return 1
  fi
  exports >/dev/null || return 1
- if [[ -f $BASE/users.json ]]; then users_engine export_all | while IFS= read -r id; do users_export "$id" >/dev/null || return 1; done; fi
  certificate_record "$fingerprint" || return 1
  ok "$(L '证书已同步并重载原先运行的 HY2 服务' 'Certificate synchronized; previously running HY2 services reloaded')"
  warn "$(L '自签名证书更换后，客户端须重新核实并导入信任。' 'If a self-signed certificate changed, verify and re-import client trust.')"
@@ -263,9 +242,8 @@ certificate_menu(){
   1) report_output certificate_info;;
   2) confirm "$(L '同步证书并重启正在运行的 HY2 服务？' 'Sync certificates and restart active HY2 services?')" || return 0; certificate_reload;;
   3)
-   users_guard setup || return 1
    certificate_check || return 1
-   if [[ ! $SCRIPT_PATH -ef $MANAGER_BIN ]]; then command install -m 700 "$SCRIPT_PATH" "$MANAGER_BIN" || return 1; fi
+   install_service_manager || return 1
    cat >"$SYSTEMD_DIR/skybyte-certificate.service" <<UNIT
 [Unit]
 Description=SKYBYTE managed certificate monitor

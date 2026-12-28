@@ -29,10 +29,6 @@ class RelayTest(unittest.TestCase):
     script=manager.ManagerTest.script
     shell=manager.ManagerTest.shell
     configure=manager.ManagerTest.configure
-    user_setup=manager.ManagerTest.user_setup
-    add_user=manager.ManagerTest.add_user
-    user_db=manager.ManagerTest.user_db
-    save_user_db=manager.ManagerTest.save_user_db
     prepare_argo=manager.ManagerTest.prepare_argo
     prepare_uninstall=manager.ManagerTest.prepare_uninstall
     start_engine=network.FeaturesTest.start_engine
@@ -104,16 +100,6 @@ class RelayTest(unittest.TestCase):
         self.switch(d,'direct');cfg=json.loads((self.config/'config.json').read_text());self.assertEqual(cfg,original)
         self.assertEqual((self.base/'warp-state.json').stat().st_mode&0o777,0o600)
 
-    def test_existing_and_new_accounts_keep_quota_ledger_and_private_landing_credentials(self):
-        self.user_setup(3);a=self.add_user();ledger=self.user_db();d=self.profile();self.switch(d);b=self.add_user('Bob')
-        self.assertEqual(self.user_db()['users'][0],ledger['users'][0])
-        for uid in (a,b):
-            p=self.base/'users'/uid;cfg=json.loads((p/'server.json').read_text());self.assertEqual(cfg['outbounds'][-1],d)
-            self.shell('users_export '+uid+' >/dev/null')
-            for name in ('nodes.txt','sing-box-client.json','clash-verge.yaml'):
-                self.assertNotIn(d['password'],(p/name).read_text())
-        self.shell('exports >/dev/null');self.assertNotIn(d['password'],(self.base/'nodes.txt').read_text())
-
     def test_switching_warp_and_relay_restores_original_policy_and_keeps_saved_profile(self):
         original=self.configure();d=self.profile();self.shell('warp_engine switch restricted 40001 false netflix.com');self.switch(d)
         self.shell('warp_engine switch global 40001 true netflix.com')
@@ -130,33 +116,33 @@ class RelayTest(unittest.TestCase):
         self.assertIn('TLS verification: on',status);self.assertIn('inactive (relay selected)',status);self.assertNotIn(d['password'],status)
 
     def test_self_loop_and_candidate_failure_leave_all_configs_unchanged(self):
-        self.user_setup();a=self.add_user();original=(self.config/'config.json').read_bytes();user=(self.base/'users'/a/'server.json').read_bytes()
+        self.configure();original=(self.config/'config.json').read_bytes()
         d=self.profile(port=443)
         self.assertNotEqual(self.shell('warp_engine relay_switch global '+shlex.quote(str(self.file(d)))+' example.com',ok=False).returncode,0)
         d=self.profile();self.bin.write_text('#!/bin/sh\nexit 1\n')
         self.assertNotEqual(self.shell('warp_engine relay_switch global '+shlex.quote(str(self.file(d)))+' example.com',ok=False).returncode,0)
-        self.assertEqual(original,(self.config/'config.json').read_bytes());self.assertEqual(user,(self.base/'users'/a/'server.json').read_bytes());self.assertFalse((self.base/'warp-state.json').exists())
+        self.assertEqual(original,(self.config/'config.json').read_bytes());self.assertFalse((self.base/'warp-state.json').exists())
 
     def test_custom_direct_baseline_cannot_silently_bypass_global_relay(self):
         cfg=self.configure();cfg['route']['rules']=[{'domain_suffix':['example.com'],'action':'route','outbound':'direct'}];p=self.config/'config.json';p.write_text(json.dumps(cfg));before=p.read_bytes()
         self.assertNotEqual(self.shell('warp_engine relay_switch global '+shlex.quote(str(self.file(self.profile())))+' example.com',ok=False).returncode,0)
         self.assertEqual(before,p.read_bytes());self.assertFalse((self.base/'warp-state.json').exists())
 
-    def test_failed_probe_and_restart_roll_back_without_resetting_users(self):
-        self.user_setup();a=self.add_user();self.switch(self.profile(),'restricted','netflix.com')
-        original=(self.config/'config.json').read_bytes();state=(self.base/'warp-state.json').read_bytes();ledger=(self.base/'users.json').read_bytes();user=(self.base/'users'/a/'server.json').read_bytes()
+    def test_failed_probe_and_restart_roll_back(self):
+        self.configure();self.switch(self.profile(),'restricted','netflix.com')
+        original=(self.config/'config.json').read_bytes();state=(self.base/'warp-state.json').read_bytes()
         p=self.file(self.profile(port=25443));arg=shlex.quote(str(p))
         self.assertNotEqual(self.shell('relay_verify(){ return 1; };relay_switch global '+arg,ok=False).returncode,0)
         mock='''relay_verify(){ :; };systemctl(){ if [[ $1 == is-active ]];then return 0;fi;if [[ $1 == restart && $2 == sing-box.service ]] && grep -q '"final": "skybyte-relay"' "$CONF";then return 1;fi; };service_healthy(){ :; };relay_switch global '''+arg
         self.assertNotEqual(self.shell(mock,ok=False).returncode,0)
-        self.assertEqual(original,(self.config/'config.json').read_bytes());self.assertEqual(state,(self.base/'warp-state.json').read_bytes());self.assertEqual(user,(self.base/'users'/a/'server.json').read_bytes());self.assertEqual(ledger,(self.base/'users.json').read_bytes())
+        self.assertEqual(original,(self.config/'config.json').read_bytes());self.assertEqual(state,(self.base/'warp-state.json').read_bytes())
 
-    def test_backup_restore_reconciles_new_accounts_to_saved_landing(self):
-        self.user_setup(3);a=self.add_user();d=self.profile();self.switch(d);snap=Path(self.shell('backup').stdout.strip())
-        self.switch(self.profile(port=25443));b=self.add_user('Bob');ledger=(self.base/'users.json').read_bytes()
+    def test_backup_restores_saved_landing(self):
+        self.configure();d=self.profile();self.switch(d);snap=Path(self.shell('backup').stdout.strip())
+        self.switch(self.profile(port=25443))
         self.shell('warp_engine restore '+shlex.quote(str(snap)))
-        for uid in (a,b):self.assertEqual(json.loads((self.base/'users'/uid/'server.json').read_text())['outbounds'][-1],d)
-        self.assertEqual(ledger,(self.base/'users.json').read_bytes());self.assertEqual(warp.read_state(self.base)['relay'],d)
+        self.assertEqual(json.loads((self.config/'config.json').read_text())['outbounds'][-1],d)
+        self.assertEqual(warp.read_state(self.base)['relay'],d)
 
     def test_new_argo_node_reconciles_to_relay_without_overwriting_landing(self):
         self.configure();d=self.profile();self.switch(d)
@@ -272,18 +258,3 @@ class RelayTest(unittest.TestCase):
                         time.sleep(.1)
                 r=subprocess.run(['curl','-q','-s','--max-time','1','--noproxy','','--proxy','socks5h://127.0.0.1:'+str(port),'http://127.0.0.1:'+str(target)],capture_output=True)
                 self.assertNotEqual(r.returncode,0);self.assertNotEqual(r.stdout,payload);proc.terminate();proc.wait(timeout=5)
-
-    @unittest.skipUnless(manager.SB,'real protocol engine required')
-    def test_real_account_traffic_via_landing_still_counts_per_user(self):
-        target,payload=self.http_fixture();self.user_setup(2,'2',real=True);d,_=self.landing('hysteria2');self.switch(d);a=self.add_user('Alice');b=self.add_user('Bob');self.shell('users_export '+a+' >/dev/null')
-        worker=subprocess.Popen([manager.BASH,'-c',self.script('users_engine watch')],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-        def cleanup():
-            worker.terminate()
-            try:worker.wait(timeout=15)
-            except subprocess.TimeoutExpired:worker.kill();worker.wait(timeout=5)
-        self.addCleanup(cleanup)
-        cfg=json.loads((self.base/'users'/a/'sing-box-client.json').read_text());mixed=manager.port();cfg['inbounds'][0]['listen_port']=mixed;p=self.root/'account-client.json';p.write_text(json.dumps(cfg));self.start_engine(p)
-        result=self.request(mixed,'http://127.0.0.1:'+str(target));self.assertEqual(result.stdout,payload,result.stderr)
-        deadline=time.monotonic()+5
-        while time.monotonic()<deadline and self.user_db()['users'][0]['download']<len(payload):time.sleep(.1)
-        self.assertGreaterEqual(self.user_db()['users'][0]['download'],len(payload));self.assertEqual(self.user_db()['users'][1]['download'],0);self.assertEqual(self.user_db()['users'][1]['id'],b)

@@ -5,22 +5,10 @@ relay_verify(){
  say '本次只验证 TCP / HTTPS 出口，不验证 UDP、实际速度、IP 类型或平台访问权限。' 'This test verifies TCP/HTTPS only. It does not verify UDP, speed, IP classification or platform access.'
 }
 relay_switch(){
- local mode=$1 profile=$2 domains=${3:-example.com} snap admin=false argo=false users=false
- check_owned && warp_guard && users_guard && argo_guard || return 1
+ local mode=$1 profile=$2 domains=${3:-example.com}
+ check_owned && warp_guard && argo_guard || return 1
  if [[ $mode != direct ]];then relay_verify "$profile" || return 1;fi
- snap=$(backup) || return 1
- if systemctl is-active --quiet sing-box.service;then admin=true;fi
- if [[ -f $BASE/argo-state.json ]] && systemctl is-active --quiet skybyte-argo-node.service;then argo=true;fi
- if [[ -f $BASE/users.json ]] && systemctl is-active --quiet skybyte-users.service;then users=true;users_stop || return 1;fi
- if ! warp_engine relay_switch "$mode" "$profile" "$domains";then warp_resume "$admin" "$argo" "$users" || :;return 1;fi
- if ! warp_resume "$admin" "$argo" "$users";then
-  if [[ $users == true ]];then users_stop || :;fi
-  warp_engine restore "$snap" || return 1
-  warp_resume "$admin" "$argo" "$users" || :
-  err "$(L '中转重启失败，已回滚原出站配置。' 'Relay restart failed; previous routing restored.')";return 1
- fi
- ok "$(L '中转出站模式已应用：' 'Relay routing applied: ')$mode"
- say "备份：$snap" "Backup: $snap"
+ routing_apply relay_switch "$mode" "$profile" "$domains"
 }
 relay_proxy_prepare() (
  set +x
@@ -113,7 +101,7 @@ relay_import_menu() (
   2) mode=restricted;prompt_read "$(L '域名后缀，空格分隔：' 'Domain suffixes, space-separated: ')" domains || { rm -rf "$stage";return 0; };;
   0) rm -rf "$stage";return 0;; *) rm -rf "$stage";return 1;;
  esac
- warn "$(L '此操作替换当前 WARP / 中转出站策略，并短暂重启运行中的管理员、用户和 Argo 节点。客户端仍连接本 VPS；落地凭据不会导出给用户。' 'This replaces current WARP / relay routing and briefly restarts active admin, account and Argo nodes. Clients still connect to this VPS; landing credentials are not exported.')"
+ warn "$(L '此操作替换当前 WARP / 中转出站策略，并短暂重启运行中的主节点和 Argo 节点。客户端仍连接本 VPS；落地凭据不会导出到客户端。' 'This replaces current WARP / relay routing and briefly restarts active main and Argo nodes. Clients still connect to this VPS; landing credentials are not exported.')"
  if confirm "$(L '验证落地并启用中转？' 'Verify the landing node and enable relay?')";then relay_switch "$mode" "$stage/profile.json" "$domains" || rc=$?;fi
  rm -rf "$stage";return "$rc"
 )

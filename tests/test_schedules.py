@@ -166,7 +166,7 @@ schedule_check core-update timer''',ok=False)
         self.assertFalse((self.root/'manager-lib').exists())
 
     def test_menu_navigation_and_notification(self):
-        result=self.shell(MOCK+'''startup_info(){ :; };users_summary(){ :; }
+        result=self.shell(MOCK+'''startup_info(){ :; }
 manager_latest(){ echo 3.12.1; }
 main''',input='f\n9\n1\n0\n0\nf\n10\n0\n0\nq\n')
         self.assertIn('Manager v3.12.1 available',result.stdout)

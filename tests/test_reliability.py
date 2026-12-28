@@ -12,10 +12,6 @@ class ReliabilityTest(unittest.TestCase):
  script=manager.ManagerTest.script
  shell=manager.ManagerTest.shell
  configure=manager.ManagerTest.configure
- user_setup=manager.ManagerTest.user_setup
- add_user=manager.ManagerTest.add_user
- user_db=manager.ManagerTest.user_db
- save_user_db=manager.ManagerTest.save_user_db
  @unittest.skipUnless(manager.SB,'real engine required')
  def test_append_and_edit_accept_reusable_tcp_time_wait_ports(self):
   for action in ('add','ports'):
@@ -76,16 +72,15 @@ download_binary(){ cp '''+shlex.quote(manager.SB)+''' "$2";chmod 755 "$2"; }
   code=self.install_mocks('curl(){ echo foreign > "$final_meta";printf 8.8.8.8; };install_protocol 2')
   self.assertNotEqual(self.shell(code,input='y\n\n1\n',ok=False).returncode,0)
   self.assertEqual((self.base/'state.json').read_text(),'foreign\n');self.assertFalse(self.bin.exists());self.assertFalse((self.config/'hy2-selfsigned.key').exists())
- def test_node_address_sni_ports_preserve_credentials_and_usage(self):
-  self.user_setup(2);uid=self.add_user();d=self.user_db();d['users'][0].update(upload=1234,download=789);self.save_user_db(d)
-  original=json.loads((self.config/'config.json').read_text());user=json.loads((self.base/'users'/uid/'server.json').read_text());ledger=(self.base/'users.json').read_bytes()
+ def test_node_address_sni_ports_preserve_credentials(self):
+  self.configure()
+  original=json.loads((self.config/'config.json').read_text())
   self.shell(self.inactive()+'configuration_apply address line.example')
-  self.assertIn('@line.example:',(self.base/'nodes.txt').read_text());self.assertIn('@line.example:',(self.base/'users'/uid/'nodes.txt').read_text())
-  self.shell(self.inactive()+'configuration_apply sni node.example');p=manager.port();q=manager.port()
+  self.assertIn('@line.example:',(self.base/'nodes.txt').read_text())
+  self.shell(self.inactive()+'configuration_apply sni node.example');p=manager.port();q=manager.port(socket.SOCK_DGRAM)
   self.shell(self.inactive()+'configuration_apply ports '+str(p)+' '+str(q))
   new=json.loads((self.config/'config.json').read_text());self.assertEqual(new['inbounds'][0]['users'],original['inbounds'][0]['users']);self.assertEqual(new['inbounds'][1]['users'],original['inbounds'][1]['users'])
-  self.assertEqual([i['listen_port'] for i in new['inbounds']],[p,q]);new_user=json.loads((self.base/'users'/uid/'server.json').read_text())
-  self.assertEqual([i['listen_port'] for i in new_user['inbounds']],[i['listen_port'] for i in user['inbounds']]);self.assertEqual(ledger,(self.base/'users.json').read_bytes())
+  self.assertEqual([i['listen_port'] for i in new['inbounds']],[p,q])
  def test_invalid_and_occupied_node_ports_do_not_change_configuration(self):
   self.configure();before=(self.config/'config.json').read_bytes()
   for command in ('configuration_apply ports 01 443','configuration_apply address "bad;hostname"','configuration_apply hy2 10 20 true none'):
@@ -98,24 +93,24 @@ download_binary(){ cp '''+shlex.quote(manager.SB)+''' "$2";chmod 755 "$2"; }
     sock.bind((host,0));sock.listen();p=sock.getsockname()[1]
     self.assertNotEqual(self.shell(self.inactive()+'configuration_apply ports '+str(p)+' 443',ok=False).returncode,0)
   self.assertEqual(before,(self.config/'config.json').read_bytes())
- def test_node_restart_failure_rolls_back_all_user_and_admin_files(self):
-  self.user_setup();uid=self.add_user();before=(self.config/'config.json').read_bytes();u=(self.base/'users'/uid/'server.json').read_bytes()
+ def test_node_restart_failure_rolls_back_all_node_files(self):
+  self.configure();before=(self.config/'config.json').read_bytes()
   code='''systemctl(){ if [[ $1 == is-active ]];then return 0;fi;if [[ $1 == restart && $2 == sing-box.service ]] && grep -q node.example "$CONF";then return 1;fi; };service_healthy(){ :; };configuration_apply sni node.example'''
-  self.assertNotEqual(self.shell(code,ok=False).returncode,0);self.assertEqual(before,(self.config/'config.json').read_bytes());self.assertEqual(u,(self.base/'users'/uid/'server.json').read_bytes())
+  self.assertNotEqual(self.shell(code,ok=False).returncode,0);self.assertEqual(before,(self.config/'config.json').read_bytes())
  @unittest.skipUnless(manager.SB,'real engine required')
- def test_protocol_add_remove_preserves_existing_user_credentials_and_quotas(self):
-  self.user_setup(2,mode='1');uid=self.add_user();self.bin=pathlib.Path(manager.SB);before=self.user_db();u=json.loads((self.base/'users'/uid/'server.json').read_text())
-  self.shell(self.inactive()+'configuration_apply add hysteria2 '+str(manager.port())+' 127.0.0.1 '+shlex.quote(str(self.cert))+' '+shlex.quote(str(self.key)))
-  cfg=json.loads((self.base/'users'/uid/'server.json').read_text());self.assertEqual(cfg['inbounds'][0]['users'],u['inbounds'][0]['users']);self.assertEqual(cfg['inbounds'][1]['users'][0]['password'],json.loads((self.base/'users'/uid/'state.json').read_text())['hy2_password'])
-  self.shell(self.inactive()+'configuration_apply remove vless');cfg=json.loads((self.base/'users'/uid/'server.json').read_text());password=cfg['inbounds'][0]['users'][0]['password'];self.assertEqual(cfg['inbounds'][0]['type'],'hysteria2')
-  self.shell(self.inactive()+'configuration_apply add vless '+str(manager.port())+' node.example');cfg=json.loads((self.base/'users'/uid/'server.json').read_text());self.assertEqual(cfg['inbounds'][0]['users'][0]['password'],password);self.assertEqual(cfg['inbounds'][1]['users'][0]['uuid'],u['inbounds'][0]['users'][0]['uuid']);self.assertEqual(before,self.user_db())
+ def test_protocol_add_remove_preserves_existing_credentials(self):
+  u=self.configure('1');self.bin=pathlib.Path(manager.SB)
+  self.shell(self.inactive()+'configuration_apply add hysteria2 '+str(manager.port(socket.SOCK_DGRAM))+' 127.0.0.1 '+shlex.quote(str(self.cert))+' '+shlex.quote(str(self.key)))
+  cfg=json.loads((self.config/'config.json').read_text());self.assertEqual(cfg['inbounds'][0]['users'],u['inbounds'][0]['users']);self.assertEqual(cfg['inbounds'][1]['users'][0]['password'],json.loads((self.base/'state.json').read_text())['hy2_password'])
+  self.shell(self.inactive()+'configuration_apply remove vless');cfg=json.loads((self.config/'config.json').read_text());password=cfg['inbounds'][0]['users'][0]['password'];self.assertEqual(cfg['inbounds'][0]['type'],'hysteria2')
+  self.shell(self.inactive()+'configuration_apply add vless '+str(manager.port())+' node.example');cfg=json.loads((self.config/'config.json').read_text());self.assertEqual(cfg['inbounds'][0]['users'][0]['password'],password);self.assertEqual(cfg['inbounds'][1]['users'][0]['uuid'],u['inbounds'][0]['users'][0]['uuid'])
   self.shell(self.inactive()+'configuration_apply remove hysteria2')
   self.assertNotEqual(self.shell(self.inactive()+'configuration_apply remove vless',ok=False).returncode,0)
  @unittest.skipUnless(manager.SB and manager.MIHOMO,'real engines required')
  def test_hy2_obfuscation_and_bandwidth_exports_validate_with_both_engines(self):
-  self.user_setup(mode='2');uid=self.add_user();self.bin=pathlib.Path(manager.SB)
+  self.configure('2');self.bin=pathlib.Path(manager.SB)
   self.shell(self.inactive()+'configuration_apply hy2 50 100 false salamander')
-  for base in (self.base,self.base/'users'/uid):
+  for base in (self.base,):
    client=json.loads((base/'sing-box-client.json').read_text());self.assertEqual(client['outbounds'][0]['obfs']['type'],'salamander');self.assertEqual(client['outbounds'][0]['up_mbps'],50)
    self.assertIn('obfs-password=',(base/'nodes.txt').read_text())
    subprocess.run([manager.SB,'check','-c',str(base/'sing-box-client.json')],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -137,42 +132,48 @@ download_binary(){ cp '''+shlex.quote(manager.SB)+''' "$2";chmod 755 "$2"; }
   self.shell('backup_engine prune 1 preview');self.assertTrue(all(p.exists() for p in snapshots))
   self.shell('backup_engine prune 1 apply');self.assertEqual(sum(p.exists() for p in snapshots),1);self.assertTrue((unknown/'keep').exists())
  def online_setup_fixture(self):
-  self.user_setup();uid=self.add_user();self.shell('users_export '+uid+' >/dev/null')
+  self.configure();self.shell('exports >/dev/null')
   self.shell('online_engine init node.example 8443 '+shlex.quote(str(self.cert))+' '+shlex.quote(str(self.key)))
-  self.shell('online_engine issue '+uid);return uid
- def test_subscription_tokens_are_independent_rotatable_and_revocable(self):
-  a=self.online_setup_fixture();b=self.add_user('Bob');self.shell('online_engine issue '+b)
-  d=online.read(self.base);old=d['tokens'][a];self.assertNotEqual(old,d['tokens'][b]);self.assertNotIn(self.uuid,old);self.assertEqual((self.base/'subscriptions.json').stat().st_mode&0o777,0o600)
-  self.assertEqual(online.authorize(self.base,old)[0],a)
-  self.shell('online_engine issue '+a);self.assertIsNone(online.authorize(self.base,old));self.assertEqual(online.authorize(self.base,d['tokens'][b])[0],b)
-  self.shell('online_engine revoke '+a);self.assertIsNone(online.read(self.base)['tokens'][a])
- def test_disabled_expired_exhausted_deleted_and_failed_accounts_cannot_download(self):
-  uid=self.online_setup_fixture();token=online.read(self.base)['tokens'][uid];original=self.user_db()
-  for change in ({'enabled':False},{'expires_at':1},{'upload':original['users'][0]['quota_bytes']},{'deleted':True},{'metering_blocked':True}):
-   d=json.loads(json.dumps(original));d['users'][0].update(change);self.save_user_db(d)
-   if change.get('deleted'):
-    with self.assertRaises(ValueError):online.authorize(self.base,token)
-   else:self.assertIsNone(online.authorize(self.base,token))
-  original['supervisor_enabled']=False;self.save_user_db(original);self.assertIsNone(online.authorize(self.base,token))
- def test_real_tls_subscription_only_serves_personal_exports_and_usage_header(self):
-  uid=self.online_setup_fixture();d=self.user_db();d['users'][0].update(upload=111,download=222);self.save_user_db(d);token=online.read(self.base)['tokens'][uid];calls=[]
-  def export(value):calls.append(value);self.shell('users_export '+value+' >/dev/null')
+  self.shell('online_engine issue');return online.read(self.base)['node_token']
+ def test_subscription_token_rotation_revocation_and_legacy_isolation(self):
+  old=self.online_setup_fixture()
+  self.assertTrue(online.authorize(self.base,old))
+  self.assertEqual(len(online.links(online.read(self.base))),4)
+  self.shell('online_engine issue')
+  self.assertFalse(online.authorize(self.base,old))
+  token=online.read(self.base)['node_token']
+  self.shell('online_engine revoke')
+  self.assertFalse(online.authorize(self.base,token))
+  d=online.read(self.base);del d['node_token'];d['tokens']={'0'*16:old}
+  (self.base/'subscriptions.json').write_text(json.dumps(d))
+  self.assertFalse(online.authorize(self.base,old))
+  self.assertNotEqual(self.shell('online_engine links',ok=False).returncode,0)
+  self.shell('online_engine issue')
+  self.assertFalse(online.authorize(self.base,old))
+  self.assertTrue(online.authorize(self.base,online.read(self.base)['node_token']))
+ def test_real_tls_subscription_only_serves_client_exports(self):
+  token=self.online_setup_fixture();calls=[]
+  def export():calls.append(1);self.shell('exports >/dev/null')
   server=online.Server(('127.0.0.1',0),online.handler(self.base,'unused',export));context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(self.cert,self.key);server.context=context
   thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start();self.addCleanup(server.server_close);self.addCleanup(server.shutdown)
   client=ssl.create_default_context(cafile=str(self.cert))
   def request(path):
    c=http.client.HTTPSConnection('127.0.0.1',server.server_port,context=client,timeout=10);c.request('GET',path);r=c.getresponse();body=r.read();headers=dict(r.getheaders());c.close();return r.status,body,headers
-  status,body,headers=request('/s/'+token+'/singbox');self.assertEqual(status,200);self.assertIn('upload=111; download=222;',headers['subscription-userinfo']);self.assertNotIn(d['users'][0]['api_secret'].encode(),body);self.assertNotIn(b'private_key',body);self.assertEqual(calls,[uid])
+  for kind,name in online.FORMATS.items():
+   status,body,headers=request('/s/'+token+'/'+kind)
+   self.assertEqual(status,200);self.assertNotIn('subscription-userinfo',headers)
+   self.assertEqual(body,(self.base/name).read_bytes());self.assertNotIn(b'private_key',body)
+  self.assertEqual(len(calls),4)
   for path in ('/','/s/'+token+'/server.json','/s/'+token+'/../../users.json','/s/'+token+'/singbox?x=1','/s/'+('a'*43)+'/singbox'):
    self.assertEqual(request(path)[0],404)
-  self.shell('online_engine revoke '+uid);self.assertEqual(request('/s/'+token+'/singbox')[0],404)
+  self.shell('online_engine revoke');self.assertEqual(request('/s/'+token+'/singbox')[0],404)
  def test_subscription_export_symlink_and_rate_limits_are_rejected(self):
-  uid=self.online_setup_fixture();p=self.base/'users'/uid/'sing-box-client.json';p.unlink();p.symlink_to(self.base/'users.json')
-  self.assertNotEqual(self.shell('users_export '+uid,ok=False).returncode,0)
-  with online.Server(('127.0.0.1',0),online.handler(self.base,'unused',lambda uid:None)) as server:
-   self.assertTrue(all(server.allow('127.0.0.1') for _ in range(60)));self.assertFalse(server.allow('127.0.0.1'))
+  self.online_setup_fixture();p=self.base/'sing-box-client.json';p.unlink();p.symlink_to(self.key)
+  self.assertNotEqual(self.shell('exports',ok=False).returncode,0)
+  with online.Server(('127.0.0.1',0),online.handler(self.base,'unused',lambda:None)) as server:
+   self.assertTrue(all(server.allow() for _ in range(60)));self.assertFalse(server.allow())
  def test_online_setup_rejects_untrusted_self_signed_without_creating_listener(self):
-  self.user_setup()
+  self.configure()
   r=self.shell('ss(){ :; };online_setup',input='node.example\n8443\n'+str(self.cert)+'\n'+str(self.key)+'\ny\n',ok=False)
   self.assertNotEqual(r.returncode,0);self.assertFalse((self.base/'subscriptions.json').exists());self.assertFalse((self.root/'systemd/skybyte-subscriptions.service').exists())
  def test_foreign_subscription_and_acme_units_are_never_removed(self):
@@ -251,28 +252,6 @@ download_binary(){ cp '''+shlex.quote(manager.SB)+''' "$2";chmod 755 "$2"; }
   home=self.root/'gpg-home';home.mkdir(mode=0o700);code='export GNUPGHOME='+shlex.quote(str(home))+';backup_tools'
   r=self.shell(code,input='4\n'+str(snap)+'\n'+str(encrypted)+'\n'+phrase+'\n');self.assertNotIn(phrase,r.stdout+r.stderr);self.assertNotIn(b'PRIVATE KEY',encrypted.read_bytes());self.assertEqual(encrypted.stat().st_mode&0o777,0o600)
   before=set(self.backups.iterdir());self.shell(code,input='5\n'+str(encrypted)+'\n'+phrase+'\n');new=list(set(self.backups.iterdir())-before);self.assertEqual(len(new),1);self.assertEqual((new[0]/'state.json').read_bytes(),(snap/'state.json').read_bytes())
- @unittest.skipUnless(manager.SB,'real engine required')
- def test_ten_real_account_cores_are_sampled_and_disabled_without_stopping_peers(self):
-  self.user_setup(10,mode='2',real=True)
-  for n in range(10):self.add_user('load-'+str(n))
-  worker=subprocess.Popen([manager.BASH,'-c',self.script('users_engine watch')],stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
-  def stop():
-   if worker.poll() is None:worker.terminate()
-   worker.communicate(timeout=20)
-  self.addCleanup(stop)
-  deadline=time.monotonic()+15
-  while time.monotonic()<deadline:
-   db=self.user_db()
-   if all(u.get('running') for u in db['users']):break
-   time.sleep(.1)
-  self.assertTrue(all(u.get('running') for u in self.user_db()['users']))
-  db=self.user_db();db['users'][0]['enabled']=False;db['users'][1]['expires_at']=1;self.save_user_db(db)
-  deadline=time.monotonic()+5
-  while time.monotonic()<deadline:
-   db=self.user_db()
-   if not db['users'][0].get('running') and not db['users'][1].get('running'):break
-   time.sleep(.1)
-  self.assertFalse(db['users'][0]['running']);self.assertFalse(db['users'][1]['running']);self.assertTrue(all(u['running'] for u in db['users'][2:]));self.assertTrue(all(time.time()-u['sampled_at']<4 for u in db['users'][2:]))
  def test_release_package_contains_only_public_assets_and_valid_digests(self):
   output=self.root/'release';subprocess.run(['python3',str(manager.ROOT/'scripts/package_release.py'),'--output',str(output)],check=True,stdout=subprocess.DEVNULL)
   self.assertEqual({p.name for p in output.iterdir()},{'bootstrap.sh','install.sh','singbox-v2.sh','warp-rules.json','SHA256SUMS'})
@@ -289,19 +268,19 @@ download_binary(){ cp '''+shlex.quote(manager.SB)+''' "$2";chmod 755 "$2"; }
   self.shell(code,input='4\n7\n0\n');lines=events.read_text().splitlines();self.assertEqual(lines[0],'-u 9');self.assertIn('-n 9',lines);self.assertEqual(lines[-1],'-u 9')
  @unittest.skipUnless(manager.SB,'real engine required')
  def test_add_hy2_self_signed_preserves_existing_reality_and_provides_client_trust(self):
-  self.user_setup(2,mode='1');uid=self.add_user();self.bin=pathlib.Path(manager.SB);before=self.user_db();original=json.loads((self.config/'config.json').read_text())['inbounds'][0]
-  self.shell(self.inactive()+'configuration_apply add hysteria2 '+str(manager.port())+' 127.0.0.1 selfsigned')
-  cfg=json.loads((self.config/'config.json').read_text());self.assertEqual(cfg['inbounds'][0],original);self.assertEqual(cfg['inbounds'][1]['tls']['certificate_path'],str(self.config/'hy2-added.crt'));self.assertEqual(before,self.user_db())
-  for p in (self.base,self.base/'users'/uid):
+  self.configure('1');self.bin=pathlib.Path(manager.SB);original=json.loads((self.config/'config.json').read_text())['inbounds'][0]
+  self.shell(self.inactive()+'configuration_apply add hysteria2 '+str(manager.port(socket.SOCK_DGRAM))+' 127.0.0.1 selfsigned')
+  cfg=json.loads((self.config/'config.json').read_text());self.assertEqual(cfg['inbounds'][0],original);self.assertEqual(cfg['inbounds'][1]['tls']['certificate_path'],str(self.config/'hy2-added.crt'))
+  for p in (self.base,):
    client=json.loads((p/'sing-box-client.json').read_text());self.assertIn('certificate',client['outbounds'][1]['tls']);self.assertNotIn('insecure',client['outbounds'][1]['tls']);self.assertTrue((p/'hy2-client-ca.pem').exists())
    subprocess.run([manager.SB,'check','-c',str(p/'sing-box-client.json')],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
  def test_auxiliary_restore_fills_missing_certificates_and_tokens_but_preserves_live_tokens(self):
-  uid=self.online_setup_fixture();self.acme_fixture();token=online.read(self.base)['tokens'][uid];snapshot=pathlib.Path(self.shell('systemctl(){ return 1; };backup').stdout.strip())
-  self.shell('online_engine issue '+uid);current=online.read(self.base)['tokens'][uid]
-  self.shell('auxiliary_restore_snapshot '+shlex.quote(str(snapshot)));self.assertEqual(online.read(self.base)['tokens'][uid],current)
+  self.online_setup_fixture();self.acme_fixture();token=online.read(self.base)['node_token'];snapshot=pathlib.Path(self.shell('systemctl(){ return 1; };backup').stdout.strip())
+  self.shell('online_engine issue');current=online.read(self.base)['node_token']
+  self.shell('auxiliary_restore_snapshot '+shlex.quote(str(snapshot)));self.assertEqual(online.read(self.base)['node_token'],current)
   self.shell('online_remove;acme_remove')
   self.shell('online_chain_check(){ :; };systemctl(){ :; };auxiliary_restore_snapshot '+shlex.quote(str(snapshot)))
-  self.assertEqual(online.read(self.base)['tokens'][uid],token);self.assertTrue((self.base/'subscription-backup.key').exists());self.assertTrue((self.base/'acme/.skybyte-owner').exists());self.assertFalse((self.root/'systemd/skybyte-acme.timer').exists())
+  self.assertEqual(online.read(self.base)['node_token'],token);self.assertTrue((self.base/'subscription-backup.key').exists());self.assertTrue((self.base/'acme/.skybyte-owner').exists());self.assertFalse((self.root/'systemd/skybyte-acme.timer').exists())
  def test_failed_auxiliary_restore_cleans_new_state_and_keeps_unrelated_files(self):
   self.online_setup_fixture();self.acme_fixture();self.shell('online_chain_check(){ :; };systemctl(){ :; };online_setup_service_stub(){ :; }')
   unit=self.root/'systemd/skybyte-subscriptions.service';unit.write_text('Description=SKYBYTE managed HTTPS subscriptions\nExecStart=/bin/bash '+str(self.root/'manager-command')+' --subscription-serve\n')
@@ -328,10 +307,6 @@ class RealityReplacementTest(unittest.TestCase):
  script=ReliabilityTest.script
  shell=ReliabilityTest.shell
  configure=ReliabilityTest.configure
- user_setup=ReliabilityTest.user_setup
- add_user=ReliabilityTest.add_user
- user_db=ReliabilityTest.user_db
- save_user_db=ReliabilityTest.save_user_db
  inactive=ReliabilityTest.inactive
  def probe_stub(self,status=0):
   return '''eval "$(declare -f reality_engine | sed '1s/reality_engine/original_reality_engine/')"
@@ -341,19 +316,18 @@ reality_engine(){
  def snapshot(self):
   return {p:p.read_bytes() for parent in (self.base,self.config) for p in parent.rglob('*') if p.is_file() and not p.name.endswith('.lock')}
  @unittest.skipUnless(manager.SB,'real engine required')
- def test_replacement_syncs_user_exports_and_preserves_credentials_usage_and_hopping(self):
-  self.user_setup(2);uid=self.add_user();self.bin=pathlib.Path(manager.SB)
-  ledger=(self.base/'users.json').read_bytes();old=json.loads((self.config/'config.json').read_text());user=json.loads((self.base/'users'/uid/'server.json').read_text())
+ def test_replacement_syncs_exports_and_preserves_credentials_and_hopping(self):
+  self.configure();self.bin=pathlib.Path(manager.SB)
+  old=json.loads((self.config/'config.json').read_text())
   meta=json.loads((self.base/'state.json').read_text());meta['hop']=True;(self.base/'state.json').write_text(json.dumps(meta))
   code=self.inactive()+self.probe_stub()+'''hop_guard(){ :; };hop_disable(){ echo BAD_HOP;return 1; };reality_menu 3'''
   result=self.shell(code,input='7\nnode.example\nendpoint.example:8443\ny\n')
   self.assertNotIn('BAD_HOP',result.stdout)
-  for path,expected in ((self.config/'config.json',old),(self.base/'users'/uid/'server.json',user)):
+  for path,expected in ((self.config/'config.json',old),):
    expected['inbounds'][0]['tls']['server_name']='node.example';expected['inbounds'][0]['tls']['reality']['handshake']={'server':'endpoint.example','server_port':8443}
    self.assertEqual(json.loads(path.read_text()),expected)
-  self.assertEqual((self.base/'users.json').read_bytes(),ledger)
   self.assertTrue(json.loads((self.base/'state.json').read_text())['hop'])
-  for parent in (self.base,self.base/'users'/uid):
+  for parent in (self.base,):
    self.assertIn('sni=node.example',(parent/'nodes.txt').read_text())
    client=json.loads((parent/'sing-box-client.json').read_text());self.assertEqual(client['outbounds'][0]['tls']['server_name'],'node.example')
  def test_failed_probe_and_cancel_leave_all_files_and_backups_unchanged(self):
@@ -367,14 +341,14 @@ reality_engine(){
   self.assertIn('No Reality node',result.stdout);self.assertEqual(self.snapshot(),before)
   self.configure();before=self.snapshot();self.shell('reality_menu 3',input='0\n');self.assertEqual(self.snapshot(),before)
  def test_replacement_restart_failure_restores_configs_and_exports(self):
-  self.user_setup();uid=self.add_user();self.shell('exports >/dev/null;users_export '+uid+' >/dev/null')
-  files=[self.config/'config.json',self.base/'state.json',self.base/'nodes.txt',self.base/'users'/uid/'server.json',self.base/'users'/uid/'state.json',self.base/'users'/uid/'nodes.txt']
+  self.configure();self.shell('exports >/dev/null')
+  files=[self.config/'config.json',self.base/'state.json',self.base/'nodes.txt']
   old={p:p.read_bytes() for p in files}
   code=self.probe_stub()+'''systemctl(){ if [[ $1 == is-active ]];then return 0;fi;if [[ $1 == restart && $2 == sing-box.service ]] && grep -q node.example "$CONF";then return 1;fi; };service_healthy(){ :; };reality_menu 3'''
   result=self.shell(code,input='7\nnode.example\n\ny\n',ok=False);self.assertNotEqual(result.returncode,0)
   self.assertEqual({p:p.read_bytes() for p in files},old)
  def test_partial_export_failure_rolls_back_configs_and_all_exports(self):
-  self.user_setup();uid=self.add_user();self.shell('exports >/dev/null;users_export '+uid+' >/dev/null')
+  self.configure();self.shell('exports >/dev/null')
   before=self.snapshot()
   code=self.inactive()+self.probe_stub()+'''exports(){ printf broken > "$BASE/nodes.txt";return 1; };reality_menu 3'''
   result=self.shell(code,input='7\nnode.example\n\ny\n',ok=False);self.assertNotEqual(result.returncode,0)

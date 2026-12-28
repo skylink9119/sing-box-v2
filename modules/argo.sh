@@ -67,9 +67,7 @@ PY
 }
 argo_setup_units(){
  argo_guard || return 1
- if [[ -L $MANAGER_BIN ]]; then err "$(L '管理脚本不能是符号链接' 'Manager executable cannot be a symlink')"; return 1; fi
- if [[ -e $MANAGER_BIN ]] && ! grep -q '^# SKYBYTE Manager V2.1 community manager;' "$MANAGER_BIN"; then err "$(L '管理脚本路径被其他程序占用' 'Manager executable path is occupied')"; return 1; fi
- if [[ ! $SCRIPT_PATH -ef $MANAGER_BIN ]]; then command install -m 700 "$SCRIPT_PATH" "$MANAGER_BIN" || return 1; fi
+ install_service_manager || return 1
  cat >"$SYSTEMD_DIR/skybyte-argo-node.service" <<EOF
 [Unit]
 Description=SKYBYTE managed skybyte-argo-node.service

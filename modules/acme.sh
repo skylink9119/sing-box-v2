@@ -76,7 +76,7 @@ acme_use_hy2(){
  if ! protocol_port hysteria2 >/dev/null 2>&1;then say 'HY2 尚未安装；可在添加 HY2 或在线订阅时使用此证书。' 'HY2 is not installed; use this certificate when adding HY2 or online subscriptions.';return 0;fi
  local domain
  domain=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["domain"])' "$BASE/acme-state.json") || return 1
- if confirm "$(L '将托管证书用于 HY2，保留密码和用量？' 'Use managed certificate for HY2, preserving passwords and usage?')";then
+ if confirm "$(L '将托管证书用于 HY2，保留密码？' 'Use managed certificate for HY2, preserving passwords?')";then
   configuration_apply tls "$domain" "$BASE/acme/config/live/skybyte/fullchain.pem" "$BASE/acme/config/live/skybyte/privkey.pem" || return 1
   certificate_record "$(openssl x509 -in "$BASE/acme/config/live/skybyte/fullchain.pem" -noout -fingerprint -sha256)"
  fi
@@ -93,8 +93,8 @@ acme_renew(){
  if [[ -f $BASE/subscriptions.json ]];then online_reload || return 1;fi
 }
 acme_timer(){
- acme_guard && users_guard setup && [[ -f $BASE/acme-state.json ]] || return 1
- [[ $SCRIPT_PATH -ef $MANAGER_BIN ]] || command install -m 700 "$SCRIPT_PATH" "$MANAGER_BIN" || return 1
+ acme_guard && [[ -f $BASE/acme-state.json ]] || return 1
+ install_service_manager || return 1
  cat > "$SYSTEMD_DIR/skybyte-acme.service" <<UNIT
 [Unit]
 Description=SKYBYTE managed ACME renewal

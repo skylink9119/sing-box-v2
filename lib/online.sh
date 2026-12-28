@@ -11,12 +11,13 @@ online_guard(){
  if [[ -e $unit || -L $unit ]];then
   [[ ! -L $unit ]] && grep -Fxq 'Description=SKYBYTE managed HTTPS subscriptions' "$unit" && grep -Fxq "ExecStart=/bin/bash $MANAGER_BIN --subscription-serve" "$unit" || return 1
  fi
- online_engine guard
+ [[ -e $BASE/subscriptions.json ]] || return 0
+ [[ -f $BASE/subscriptions.json ]] && online_engine guard
 }
 online_setup(){
- check_owned && users_guard setup && online_guard || return 1
+ check_owned && online_guard || return 1
  local host port cert key
- [[ ! -e $BASE/subscriptions.json ]] || { err "$(L '订阅服务已配置，请使用状态、重载或停用' 'Subscription service configured; use status/reload/disable')";return 1; }
+ [[ ! -e $BASE/subscriptions.json && ! -e $SYSTEMD_DIR/skybyte-subscriptions.service ]] || { err "$(L '订阅服务已配置，请使用状态、重载或停用' 'Subscription service configured; use status/reload/disable')";return 1; }
  prompt_read "$(L '订阅域名（DNS指向本机）：' 'Subscription hostname (DNS points here): ')" host || return 0
  prompt_read "$(L 'HTTPS 端口 [8443]：' 'HTTPS port [8443]: ')" port || return 0;port=${port:-8443}
  valid_port "$port" && ((10#$port>=1024)) || return 1
@@ -30,8 +31,8 @@ online_setup(){
   err "$(L '在线订阅需要客户端信任的域名证书；请先申请 ACME，拒绝默认使用自签名' 'Online subscriptions require a client-trusted domain certificate; issue ACME first; self-signed is not used by default')";return 1
  fi
  online_chain_check "$cert" || { err "$(L '证书链未通过系统信任验证' 'Certificate chain did not pass system trust validation')";return 1; }
- confirm "$(L '开启公开 HTTPS 服务，仅通过独立 Token 返回个人客户端配置？' 'Enable public HTTPS delivery of personal client configs through independent tokens?')" || return 0
- [[ $SCRIPT_PATH -ef $MANAGER_BIN ]] || command install -m 700 "$SCRIPT_PATH" "$MANAGER_BIN" || return 1
+ confirm "$(L '开启 HTTPS 订阅服务？签发 Token 后，持有链接即可下载主节点配置。' 'Enable HTTPS subscriptions? Once issued, links grant access to main node client configs.')" || return 0
+ install_service_manager || return 1
  online_engine init "$host" "$port" "$cert" "$key" || return 1
  cat > "$SYSTEMD_DIR/skybyte-subscriptions.service" <<UNIT
 [Unit]
@@ -54,7 +55,7 @@ UNIT
  fi
  if command -v ufw >/dev/null && LC_ALL=C ufw status | grep -q '^Status: active';then ufw allow "$port/tcp" || return 1;fi
  say "请在云防火墙放行 TCP ${port}。" "Allow TCP $port in the provider firewall."
- ok "$(L 'HTTPS 订阅服务已开启；在用户菜单签发个人订阅' 'HTTPS subscriptions enabled; issue personal links in user management')"
+ ok "$(L 'HTTPS 订阅服务已开启；在本菜单选 6 签发订阅链接' 'HTTPS subscriptions enabled; choose 6 here to issue links')"
 }
 online_reload(){
  online_guard || return 1
@@ -81,25 +82,42 @@ PY_SUB_OWNED_CERT
  fi
  rm -f "$BASE/subscriptions.json"
 }
-online_user(){
- users_guard && online_guard || return 1
+# A standalone script can be newer than the installed systemd helper.
+online_sync_helper(){
+ manager_binary_guard || return 1
+ if [[ -f $MANAGER_BIN ]] && cmp -s "$SCRIPT_PATH" "$MANAGER_BIN";then return 0;fi
+ install_service_manager || return 1
+ if systemctl is-active --quiet skybyte-subscriptions.service;then
+  systemctl restart skybyte-subscriptions.service && systemctl is-active --quiet skybyte-subscriptions.service || return 1
+ fi
+}
+online_token(){
+ online_guard || return 1
  [[ -f $BASE/subscriptions.json ]] || { err "$(L '请先在节点与订阅菜单配置 HTTPS 服务' 'Configure HTTPS delivery in Nodes/subscriptions first')";return 1; }
- local id choice
- users_engine list;prompt_read "$(L '用户 ID：' 'Account ID: ')" id || return 0
- prompt_options '1. 签发 / 重置独立 Token
-2. 查看个人订阅
+ local choice action rc=0
+ prompt_options '1. 签发 / 重置主节点 Token
+2. 查看主节点订阅
 3. 撤销 Token
-0. 返回' '1. Issue / rotate independent token
-2. View personal links
+0. 返回' '1. Issue / rotate main node token
+2. View main node links
 3. Revoke token
 0. Back'
  prompt_read '> ' choice || return 0
  case $choice in
-  1) confirm "$(L '签发新 Token？旧订阅地址将立即失效。' 'Issue new token? Previous subscription URL becomes invalid.')" || return 0; { local rc=0; printf '%s' "$RED"; online_engine issue "$id" || rc=$?; printf '%s' "$RESET"; return "$rc"; };;
-  2) { local rc=0; printf '%s' "$RED"; online_engine links "$id" || rc=$?; printf '%s' "$RESET"; return "$rc"; };;
-  3) confirm "$(L '撤销个人在线订阅地址？节点凭据不变。' 'Revoke personal online subscription URL? Node credentials stay unchanged.')" || return 0; online_engine revoke "$id";;
+  1)
+   confirm "$(L '持有链接即可获取主节点凭据。签发新 Token 并立即作废旧地址？' 'Anyone with the link can read main node credentials. Issue a new token and invalidate previous links?')" || return 0
+   exports >/dev/null || return 1
+   [[ -s $BASE/shadowrocket-native-subscription.txt ]] || { err "$(L '尚无可用节点' 'No ready nodes')";return 1; }
+   online_sync_helper || return 1
+   action=issue;;
+  2) action=links;;
+  3) confirm "$(L '撤销主节点在线订阅地址？节点凭据不变。' 'Revoke main node online subscription URL? Node credentials stay unchanged.')" || return 0; online_engine revoke;return $?;;
   0) return 0;;*) return 1;;
  esac
+ printf '%s' "$RED"
+ online_engine "$action" || rc=$?
+ printf '%s' "$RESET"
+ return "$rc"
 }
 online_menu(){
  online_guard || return 1
@@ -111,13 +129,13 @@ online_menu(){
 3. 启动
 4. 停止
 5. 重载证书
-6. 用户订阅 Token
+6. 主节点订阅 Token
 0. 返回' '1. Configure HTTPS
 2. Status
 3. Start
 4. Stop
 5. Reload certificate
-6. Account tokens
+6. Main node token
 0. Back'
  [[ ${1:-} != --menu ]] || return 0
  prompt_read '> ' choice || return 0
@@ -126,9 +144,9 @@ online_menu(){
  fi
  case $choice in
   1) online_setup;;2) systemctl --no-pager status skybyte-subscriptions.service || :;;
-  3) [[ -f $BASE/subscriptions.json && -f $SYSTEMD_DIR/skybyte-subscriptions.service ]] && systemctl enable --now skybyte-subscriptions.service;;
+  3) [[ -f $BASE/subscriptions.json && -f $SYSTEMD_DIR/skybyte-subscriptions.service ]] && online_sync_helper && systemctl enable --now skybyte-subscriptions.service;;
   4) [[ ! -f $SYSTEMD_DIR/skybyte-subscriptions.service ]] || systemctl disable --now skybyte-subscriptions.service;;
-  5) online_reload;;6) online_user;;0) return 0;;*) return 1;;
+  5) online_reload;;6) online_token;;0) return 0;;*) return 1;;
  esac
 }
 
@@ -158,8 +176,7 @@ PY_SUB_RESTORE
   chmod 600 "$cert" "$key" "$BASE/subscriptions.json";created=true
   if [[ -f $path/subscriptions.unit ]];then
    grep -Fxq 'Description=SKYBYTE managed HTTPS subscriptions' "$path/subscriptions.unit" && grep -Fxq "ExecStart=/bin/bash $MANAGER_BIN --subscription-serve" "$path/subscriptions.unit" || return 1
-   users_guard setup || return 1
-   [[ $SCRIPT_PATH -ef $MANAGER_BIN ]] || command install -m 700 "$SCRIPT_PATH" "$MANAGER_BIN" || return 1
+   install_service_manager || return 1
    aux_unit=true
    cp "$path/subscriptions.unit" "$SYSTEMD_DIR/skybyte-subscriptions.service" || return 1
    online_guard && systemctl daemon-reload || return 1

@@ -30,8 +30,6 @@ class HAProxyTest(unittest.TestCase):
     script = manager.ManagerTest.script
     shell = manager.ManagerTest.shell
     configure = manager.ManagerTest.configure
-    user_setup = manager.ManagerTest.user_setup
-    user_db = manager.ManagerTest.user_db
     prepare_uninstall = manager.ManagerTest.prepare_uninstall
     start_engine = network.FeaturesTest.start_engine
     http_fixture = network.FeaturesTest.http_fixture
@@ -148,7 +146,7 @@ class HAProxyTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'loop'): self.proxy.preflight(state, probe=False)
 
     def test_inactive_tcp_rules_reserve_ports_for_other_managed_features(self):
-        self.user_setup(); state = self.state(); self.proxy.apply(state); self.proxy.run('stop', [])
+        self.configure(); state = self.state(); self.proxy.apply(state); self.proxy.run('stop', [])
         reserved = state['rules'][0]['port']; before = (self.config / 'config.json').read_bytes()
         tools = self.root / 'tools'; tools.mkdir(); ctl = tools / 'systemctl'; ctl.write_text('#!/bin/sh\nexit 0\n'); ctl.chmod(0o700)
         prefix = 'HAPROXY_BIN='+shlex.quote(str(self.checker))+';export PATH='+shlex.quote(str(tools))+':"$PATH";'
@@ -162,13 +160,6 @@ class HAProxyTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0); self.assertFalse((self.base / 'warp-gateway.json').exists())
         result = self.shell(prefix+'need_root(){ :; };systemctl(){ :; };argo_install quick', input='y\n'+str(reserved)+'\n', ok=False)
         self.assertNotEqual(result.returncode, 0); self.assertIn('HAProxy', result.stderr); self.assertFalse((self.base / 'argo-server.json').exists())
-        good, api = manager.port(), manager.port()
-        code = (manager.ROOT / 'src/users.py').read_text()
-        marker = 'n=20000+secrets.randbelow(40000)'; self.assertIn(marker, code)
-        code = 'TEST_PORTS=iter('+repr([reserved, good, api])+')\n'+code.replace(marker, 'n=next(TEST_PORTS)')
-        result = subprocess.run([sys.executable, '-', str(self.base), str(self.config / 'config.json'), str(self.base / 'state.json'), str(self.bin), 'en_US', 'add', 'Alice', '1', '30'], input=code, text=True, capture_output=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        account = self.user_db()['users'][0]; self.assertEqual(account['port'], good); self.assertEqual(account['api_port'], api)
         self.assertFalse(self.active)
 
     def test_apply_preserves_node_credentials_and_uses_private_owned_files(self):

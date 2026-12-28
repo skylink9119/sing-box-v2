@@ -49,14 +49,10 @@ deployment_apply_selected 0 0 1''')
         result=self.shell(self.offline+'shadowrocket_qr --reuse')
         self.assertIn('▀',result.stdout)
         self.assertNotIn(self.password,result.stdout)
-        user=self.base/'users'/'sample'
-        user.mkdir(parents=True,exist_ok=True)
         xhttp=self.base/'xhttp'
         xhttp.mkdir(exist_ok=True)
-        (user/'shadowrocket-native-nodes.txt').write_text('vless://secret@example.invalid:443#User\n')
         (xhttp/'nodes.txt').write_text('vless://secret@example.invalid:443?type=xhttp\n')
-        for action in ('check_owned(){ :; };users_qr sample --reuse',
-                       'xhttp_backend(){ [[ $1 == guard ]]; };xhttp_command qr'):
+        for action in ('xhttp_backend(){ [[ $1 == guard ]]; };xhttp_command qr',):
             result=self.shell(self.offline+action)
             self.assertIn('▀',result.stdout)
             self.assertNotIn('secret',result.stdout+result.stderr)

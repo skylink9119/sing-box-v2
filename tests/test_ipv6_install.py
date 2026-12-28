@@ -100,7 +100,7 @@ ipv6_install_auto_address'''
  def test_guided_ipv6_reality_uses_validated_address_and_no_extra_prompts(self):
   code=self.install_mocks()+self.network()+'''deployment_apply_selected(){ echo "APPLIED=$*"; }
 notice(){ :; };guided_install 1 ipv6'''
-  r=self.shell(code,input='IPv6 Node\nn\nn\nn\ny\n')
+  r=self.shell(code,input='e\nIPv6 Node\nn\nn\nn\ny\n')
   state=json.loads((self.base/'state.json').read_text())
   cfg=json.loads((self.config/'config.json').read_text())
   self.assertEqual(state['ip'],PUBLIC);self.assertEqual(state['listen'],'::')

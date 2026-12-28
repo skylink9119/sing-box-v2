@@ -262,7 +262,7 @@ PY_INSTALL_SAN
  "$BIN" check -c "$CONF" || return 1
  setup_service || return 1
  if [[ $ipv6_install != true ]] && command -v ufw >/dev/null && LC_ALL=C ufw status | grep -q '^Status: active'; then if [[ $mode != 2 ]]; then ufw allow "$vp/tcp"; fi; if [[ $mode != 1 ]]; then ufw allow "$hp/udp"; fi; fi
- systemctl daemon-reload && systemctl enable --now sing-box && systemctl restart sing-box || return 1
+ systemctl enable --now sing-box || return 1
  sleep 2; systemctl is-active --quiet sing-box || { err "$(L '服务启动失败，请查看 journalctl -u sing-box' 'Service failed; inspect journalctl -u sing-box')"; return 1; }
  [[ $ipv6_install != true ]] || ipv6_engine ready || return 1
  if [[ $cert_mode == 1 ]]; then echo "$(L '自签名证书：' 'Self-signed certificate: ')$cert"; openssl x509 -in "$cert" -noout -fingerprint -sha256; say '务必将证书安全导入客户端并验证，链接本身不足以建立信任。' 'Securely import and verify certificate on client; URL alone cannot establish trust.'; fi
@@ -272,6 +272,7 @@ PY_INSTALL_SAN
  ok "$(L '部署完成；请检查云防火墙' 'Installed; check provider firewall')"
  if [[ $guided == true ]];then
   deployment_apply_selected "$WIZARD_BBR" "$WIZARD_FIREWALL" "$WIZARD_QR" || warn "$(L '节点已安装，部分所选配置未完成，请查看上方结果。' 'Node installed; some selected setup is incomplete. Inspect the results above.')"
+  say '导入客户端：b → 1 查看链接，b → 4 显示二维码。' 'Import into a client: b → 1 for links, b → 4 for QR codes.'
  else automatic_setup || warn "$(L '节点已保留，部分配套配置未完成，可通过 d → 14 重试。' 'Node retained; some optional setup is incomplete. Retry via d → 14.')"
  fi
 )

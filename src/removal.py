@@ -58,8 +58,6 @@ def recover(path, item):
         os.close(fd)
         try:
             source = stage / item['copy']
-            if path == base / 'users.json' and (stage / 'final-ledger').is_file():
-                source = stage / 'final-ledger'
             shutil.copy2(source, tmp)
             if os.geteuid() == 0:
                 os.chown(tmp, item['uid'], item['gid'])
@@ -80,7 +78,7 @@ if action == 'capture':
     inventory = {}
     for name in paths:
         path = Path(name)
-        if path.is_dir() and path not in [base / d for d in ('acme','users','haproxy','xhttp','xhttp-core')]:
+        if path.is_dir() and path not in [base / d for d in ('acme','haproxy','xhttp','xhttp-core')]:
             raise ValueError('Unexpected directory: ' + name)
         record(path)
     index.write_text(json.dumps([(str(k), v) for k, v in inventory.items()]))

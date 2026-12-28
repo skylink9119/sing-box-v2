@@ -20,7 +20,7 @@ startup_service_info(){
  printf '  %s: %s\n' "$label" "$value"
 }
 startup_info(){
- local os kernel arch virtual ipv4 ipv6 addresses services sb=false argo=false nginx=false users=false hp=false cert_info core_output core_version sb_label=sing-box
+ local os kernel arch virtual ipv4 ipv6 addresses services sb=false argo=false nginx=false hp=false cert_info core_output core_version sb_label=sing-box
  # shellcheck disable=SC1090
  os=$( ( . "$OS_RELEASE"; printf '%s' "${PRETTY_NAME:-${ID:-}}" ) 2>/dev/null) || os=''
  os=${os:-$(L '未知' 'Unknown')}
@@ -46,10 +46,16 @@ startup_info(){
  fi
  if [[ -x $BASE/cloudflared ]] || command -v cloudflared >/dev/null; then argo=true; fi
  if command -v nginx >/dev/null; then nginx=true; fi
- services=$(startup_probe systemctl show --no-pager --property=Id,LoadState,ActiveState sing-box.service skybyte-argo-tunnel.service nginx.service skybyte-haproxy.service skybyte-users.service skybyte-sb-xhttp.service) || services=''
+ services=$(startup_probe systemctl show --no-pager --property=Id,LoadState,ActiveState sing-box.service skybyte-argo-tunnel.service nginx.service skybyte-haproxy.service skybyte-sb-xhttp.service) || services=''
  printf '%s\n----------------------------------------------\n' "$YELLOW"
  say "脚本版本：SKYBYTE Manager v$MANAGER_VERSION" "Script version: SKYBYTE Manager v$MANAGER_VERSION"
- say '功能更新：安全加固、低 IO 计量与订阅缓存、IPv6 与异常恢复优化' 'Features: systemd hardening, low-IO metering and subscription caching, IPv6 and recovery fixes'
+ if [[ -f $META ]];then
+  say '已有节点：b → 1 查看链接，b → 8 修改端口，b → 9 调整协议。' 'Existing deployment: b → 1 links, b → 8 ports, b → 9 protocols.'
+ elif [[ -f $BASE/xhttp/state.json ]];then
+  say '已有 XHTTP 节点：b → 11 查看链接和管理服务。' 'Existing XHTTP nodes: b → 11 for links and service controls.'
+ else
+  say '首次安装：选好协议后，按 y 安装，e 编辑，回车取消。' 'First install: choose a protocol, then y to install, e to edit or Enter to cancel.'
+ fi
  say '系统信息：' 'System information:'
  printf '  %s: %s\n' "$(L '操作系统' 'OS')" "$os" "$(L '内核' 'Kernel')" "$kernel" "$(L '处理器架构' 'Architecture')" "$arch" "$(L '虚拟化' 'Virtualization')" "$virtual"
  printf '  IPv4: %s\n  IPv6: %s\n' "${ipv4:-$(L '未检测到' 'Not detected')}" "${ipv6:-$(L '未检测到' 'Not detected')}"
@@ -65,8 +71,6 @@ startup_info(){
  startup_service_info Nginx "$nginx" nginx.service "$services"
  [[ ! -d $BASE/haproxy ]] || hp=true
  startup_service_info 'HAProxy TCP' "$hp" skybyte-haproxy.service "$services"
- [[ ! -f $BASE/users.json ]] || users=true
- startup_service_info "$(L '用户配额服务' 'User quota supervisor')" "$users" skybyte-users.service "$services"
  say 'IP 为本机网卡地址，可能与公网出口不同。' 'IPs are local interface addresses; they may differ from public egress.'
  printf '%s\n' "$RESET"
  if [[ -f $CONF ]] && command -v openssl >/dev/null; then cert_info=$(certificate_info) || cert_info=$(L '证书检查失败' 'Certificate check failed'); [[ -z $cert_info ]] || warn "$cert_info"; fi

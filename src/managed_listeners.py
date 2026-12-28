@@ -4,7 +4,7 @@ from src.managed_ports import integrated_xhttp_ports
 def managed_public_ports(base, conf):
     """Enumerate configured public node/services, including stopped reservations."""
     from pathlib import Path
-    import json,re
+    import json
     base=Path(base);result=set()
     if base.is_symlink():raise ValueError('Unsafe managed base')
     def read(path):
@@ -19,14 +19,6 @@ def managed_public_ports(base, conf):
             if node.get('type') not in ('vless','hysteria2'):raise ValueError('Unknown managed inbound')
             add('udp' if node['type']=='hysteria2' else 'tcp',node['listen_port'])
     if (base/'state.json').is_file() and (Path(conf).exists() or Path(conf).is_symlink()):inbounds(Path(conf))
-    ledger=base/'users.json'
-    if ledger.exists() or ledger.is_symlink():
-        data=read(ledger)
-        if data.get('owner')!='SKYBYTE user quotas v1' or data.get('schema')!=1:raise ValueError('Invalid user owner')
-        for user in data['users']:
-            if user.get('deleted'):continue
-            if not re.fullmatch('[0-9a-f]{16}',user['id']):raise ValueError('Invalid user ID')
-            inbounds(base/'users'/user['id']/'server.json')
     subscription=base/'subscriptions.json'
     if subscription.exists() or subscription.is_symlink():
         data=read(subscription)

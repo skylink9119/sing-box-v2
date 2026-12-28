@@ -79,7 +79,7 @@ Path: phone → A HAProxy TCP forwarder → B node → website.
    and its connection port to A's forwarding port. Keep B's password/UUID, SNI, Reality keys,
    fingerprint and certificate verification settings. A does not need B's private key.
 5. Connect with the edited node in Shadowrocket. Websites should see B's actual exit IP.
-   B handles node authentication, per-user usage, quotas and expiry. Manage users on B.
+   B handles node authentication. Keep its credentials private.
 
 This mode passes TCP bytes without terminating TLS. A does not require B's public CA file;
 the phone must still securely trust B's certificate if B uses self-signed TLS.
@@ -110,7 +110,7 @@ A：线路较好的中转服务器。B：住宅 IP 落地服务器。
 4. 在手机上复制 B 的节点，只把连接地址改为 A 的公网 IP / 域名，端口改为 A 的转发端口。
    保留 B 的密码 / UUID、SNI、Reality 公钥、指纹及证书验证设置。A 不需要 B 的私钥。
 5. 小火箭连接修改后的节点，网站看到的出口应为 B。
-   节点认证、每人用量、配额和有效期都由 B 管理，请在 B 上添加用户。
+   节点认证由 B 负责，请妥善保管节点凭据。
 
 此模式原样转发 TCP 数据，不终止 TLS。A 不需要复制 B 的公开 CA 文件；
 如果 B 使用自签名 TLS，手机仍需安全地信任 B 的证书。
@@ -134,7 +134,7 @@ haproxy_menu(){
  # --menu renders only; a numeric argument executes one selected operation.
  if [[ $# == 0 || $1 == --menu ]]; then
  printf '%s' "$YELLOW"
- say 'TCP 透传：手机使用 B 的节点参数，连接 A 的转发端口；用量与配额在 B 管理。' "TCP passthrough: the phone uses B's node parameters through A's forwarding port; manage usage/quotas on B."
+ say 'TCP 透传：手机使用 B 的节点参数，连接 A 的转发端口；由 B 验证凭据。' "TCP passthrough: the phone uses B's node parameters through A's forwarding port; B verifies the credentials."
  printf '%s' "$RESET"
  prompt_options $' 1. 添加 TCP 规则\n 2. 修改 TCP 规则\n 3. 规则与状态\n 4. 启动与开机自启\n 5. 停止并关闭自启\n 6. 重启\n 7. 测试 B 的 TCP 连接\n 8. 删除规则\n 9. 备份\n10. 恢复\n11. 卸载 HAProxy 中转\n12. 使用说明\n 0. 返回' $' 1. Add TCP rule\n 2. Edit TCP rule\n 3. Rules/status\n 4. Start/enable at boot\n 5. Stop/disable at boot\n 6. Restart\n 7. Test B TCP\n 8. Remove rule\n 9. Backup\n10. Restore\n11. Uninstall HAProxy relay\n12. Usage guide\n 0. Back'
  [[ ${1:-} != --menu ]] || return 0

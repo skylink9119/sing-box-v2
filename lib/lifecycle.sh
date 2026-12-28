@@ -115,12 +115,12 @@ uninstall_manager() (
   if [[ -f $META ]];then
    main=true
    validate_main_removal || return 1
-   paths+=("$BIN" "$CONF" "$META" "$BASE/users" "$BASE/acme" "$BASE/haproxy")
+   paths+=("$BIN" "$CONF" "$META" "$BASE/acme" "$BASE/haproxy")
    while IFS= read -r file;do [[ -z $file ]] || paths+=("$file");done <<<"$managed_certs"
-   for file in "${artifacts[@]}" users.json argo-state.json argo-server.json argo-empty.yml argo.token cloudflared warp-state.json warp-gateway.json warp-client.json subscriptions.json subscription-backup.crt subscription-backup.key acme-state.json certificate-status.json;do
+   for file in "${artifacts[@]}" argo-state.json argo-server.json argo-empty.yml argo.token cloudflared warp-state.json warp-gateway.json warp-client.json subscriptions.json subscription-backup.crt subscription-backup.key acme-state.json certificate-status.json;do
     paths+=("$BASE/$file")
    done
-   units+=(skybyte-warp-gateway.service sing-box.service skybyte-users.service skybyte-argo-node.service skybyte-argo-tunnel.service skybyte-subscriptions.service skybyte-haproxy.service singbox-v2-hop.service skybyte-acme.service skybyte-acme.timer skybyte-certificate.service skybyte-certificate.timer singbox-v2-update.service singbox-v2-update.timer)
+   units+=(skybyte-warp-gateway.service sing-box.service skybyte-argo-node.service skybyte-argo-tunnel.service skybyte-subscriptions.service skybyte-haproxy.service singbox-v2-hop.service skybyte-acme.service skybyte-acme.timer skybyte-certificate.service skybyte-certificate.timer singbox-v2-update.service singbox-v2-update.timer)
   fi
   say '将移除以下托管服务及配置，保留私密备份和外部证书。' 'Remove these managed services and configurations. Keep private backups and external certificates.'
   for name in "${units[@]}";do
@@ -156,22 +156,11 @@ uninstall_manager() (
   fi
   rm -f -- "$BASE/skybyte-$task.status" || return 1
  done
- if [[ $main == true ]];then
-  removal_step users-stop users_stop || return 1
-  if [[ -f $BASE/users.json ]];then
-   removal_step ledger users_engine ledger "$snap" || return 1
-   removal_step manifest backup_engine reseal "$snap" || return 1
-   # Preserve the supervisor's final sample for a late uninstall rollback.
-   cp -p -- "$BASE/users.json" "$journal/final.tmp" || return 1
-   mv -- "$journal/final.tmp" "$journal/final-ledger" || return 1
-  fi
- fi
  if [[ $extra == true ]];then removal_step XHTTP xhttp_command purge --confirmed || return 1;fi
  if [[ $main == true ]];then
   removal_step subscriptions online_remove || return 1
   removal_step HAProxy haproxy_engine purge >/dev/null || return 1
   removal_step ACME acme_remove || return 1
-  removal_step users users_remove || return 1
   if [[ -f $BASE/warp-client.json ]];then external=true;fi
   removal_step WARP warp_remove || return 1
   if [[ -f $BASE/argo-state.json ]];then removal_step Argo argo_remove_internal || return 1;fi
@@ -188,7 +177,6 @@ uninstall_manager() (
 
 validate_main_removal(){
  certificate_guard && warp_guard && hop_guard && acme_guard && online_guard && haproxy_guard || return 1
- users_guard || return 1
  check_owned || return 1
  argo_guard || return 1
  local unit file description

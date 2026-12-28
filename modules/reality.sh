@@ -40,7 +40,7 @@ reality_replace(){
   err "$(L '新目标检测未通过，保留原配置。' 'New target failed checks; original configuration retained.')";return 1
  fi
  warn "$(L '更换会短暂重启正在运行的服务；保留 UUID、密钥及端口。所有 Reality 客户端需重新导入更新后的节点。' 'Running services will briefly restart; UUIDs, keys and ports are retained. Re-import updated nodes on all Reality clients.')"
- confirm "$(L '将管理员及受限用户的 Reality 握手网站更换为上述目标？' 'Apply this target to administrator and quota-managed Reality nodes?')" || return 0
+ confirm "$(L '将主节点的 Reality 握手网站更换为上述目标？' 'Apply this target to the main Reality node?')" || return 0
  configuration_apply reality "$sni" "$host" "$number" || return 1
  ok "$(L 'Reality 握手网站已更换；请重新导入节点或更新客户端 SNI。' 'Reality target updated; re-import nodes or update client SNI.')"
 }

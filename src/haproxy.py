@@ -175,7 +175,7 @@ class Relay:
             if os.path.exists(tmp): os.unlink(tmp)
 
     def reserved(self):
-        return managed_reserved_ports(self.base, self.conf, include_users=True, include_haproxy=False, include_xhttp=True, include_udp=False)
+        return managed_reserved_ports(self.base, self.conf, include_haproxy=False, include_xhttp=True, include_udp=False)
 
     def preflight(self, state, old=None, active=False, probe=True):
         reserved = self.reserved()
@@ -315,7 +315,6 @@ class Relay:
                 if directory.is_symlink() or not directory.is_dir(): raise ValueError('Invalid candidate directory')
                 paths = list(directory.glob('[0-9]*-config.json'))
                 paths += [p for p in (directory / 'config/config.json', directory / 'argo-server.json', directory / 'warp-gateway.json') if p.exists()]
-                paths += list((directory / 'users').glob('*/server.json'))
                 wanted = set()
                 for path in paths:
                     if path.is_symlink() or path.parent.is_symlink() or path.stat().st_size > 4 * 1024**2: raise ValueError('Unsafe candidate config')

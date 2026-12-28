@@ -63,7 +63,6 @@ def check(root):
   if not (root/name).is_file():raise ValueError('Incomplete backup')
  json.loads((root/'state.json').read_text())
  paths=[root/'config/config.json']
- paths+=list((root/'users').glob('*/server.json'))
  paths += [root/n for n in ('argo-server.json','warp-gateway.json') if (root/n).exists()]
  for path in paths:
   cfg=json.loads(path.read_text())
@@ -165,7 +164,7 @@ def summary(root):
  print('入站数量 / Inbounds:',len(before.get('inbounds',[])),'->',len(after.get('inbounds',[])))
  for name,live in [('state.json',base/'state.json'),('sing-box.bin',pathlib.Path(binary))]:
   if not live.is_file() or file_digest(live)!=file_digest(root/name):print('差异 / Changed:',name)
- for name in ('users.json','subscriptions.json','acme','haproxy','xhttp.tar.gz','warp-state.json','argo-state.json'):
+ for name in ('subscriptions.json','acme','haproxy','xhttp.tar.gz','warp-state.json','argo-state.json'):
   if (root/name).exists():print('备份包含 / Includes:',name)
  print('备份可能含私钥和令牌，请勿分享。/ Private keys and tokens may be present. Do not share.')
 

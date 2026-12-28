@@ -14,14 +14,14 @@ class WizardTests(unittest.TestCase):
         code='''notice(){ :; };detect_ssh_ports(){ echo SSH_PLAN; }
 installation_available(){ :; };install_protocol(){ printf 'INSTALL=%s/%s NAME=%s BBR=%s FW=%s QR=%s\\n' "$1" "$2" "$WIZARD_NODE_NAME" "$WIZARD_BBR" "$WIZARD_FIREWALL" "$WIZARD_QR"; }
 guided_install'''
-        result=self.shell(code,input='2\nMy Node\ny\nn\ny\ny\n')
+        result=self.shell(code,input='2\ne\nMy Node\ny\nn\ny\ny\n')
         self.assertIn('INSTALL=2/guided NAME=My Node BBR=1 FW=0 QR=1',result.stdout)
         self.assertEqual(result.stdout.count('INSTALL='),1)
         self.assertNotIn('SSH_PLAN',result.stdout)
         self.assertFalse((self.config/'config.json').exists())
 
     def test_final_cancellation_or_eof_makes_no_installation_changes(self):
-        for inputs in ('Name\ny\ny\ny\nn\n','Name\ny\n'):
+        for inputs in ('e\nName\ny\ny\ny\nn\n','e\nName\ny\n', '', '0\n', '\n', 'n\n'):
             result=self.shell('notice(){ :; };detect_ssh_ports(){ :; };installation_available(){ :; };install_protocol(){ echo BAD; };guided_install 2',input=inputs)
             self.assertNotIn('BAD',result.stdout)
             self.assertFalse((self.config/'config.json').exists())
@@ -47,7 +47,7 @@ guided_install'''
                 try:
                     code=reliability.ReliabilityTest.install_mocks(fixture)+'''deployment_apply_selected(){ echo "APPLIED=$*"; }
 notice(){ :; };guided_install '''+mode
-                    result=fixture.shell(code,input='Guided Node\ny\nn\ny\ny\n')
+                    result=fixture.shell(code,input='e\nGuided Node\ny\nn\ny\ny\n')
                     state=json.loads((fixture.base/'state.json').read_text())
                     self.assertEqual(state['node_name'],'Guided Node')
                     self.assertEqual(state['mode'],mode)
@@ -61,3 +61,11 @@ notice(){ :; };guided_install '''+mode
         for selection,kind in [('4','2'),('5','3')]:
             result=self.shell('xhttp_command(){ echo "MANUAL=$*"; };manual_install',input=selection+'\n')
             self.assertIn('MANUAL=install '+kind,result.stdout)
+
+    def test_firewall_requires_ssh_detection_and_explicit_approval(self):
+        code='''notice(){ :; };installation_available(){ :; }; detect_ssh_ports(){ echo CHECK_SSH;return 1; }
+install_protocol(){ echo BAD_INSTALL; }; guided_install 1'''
+        r=self.shell(code,input='e\nTokyo\nn\ny\nn\ny\n',ok=False)
+        self.assertIn('CHECK_SSH',r.stdout)
+        self.assertNotIn('BAD_INSTALL',r.stdout)
+        self.assertNotEqual(r.returncode,0)

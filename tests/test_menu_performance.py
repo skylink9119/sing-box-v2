@@ -1,4 +1,4 @@
-"""Menu snapshots must not wait on quota mutations or unbounded system probes."""
+"""Fast menu rendering and bounded system probes."""
 import fcntl
 import shutil
 import subprocess
@@ -11,24 +11,6 @@ class MenuPerformanceTests(unittest.TestCase):
     setUp = manager.ManagerTest.setUp
     script = manager.ManagerTest.script
     shell = manager.ManagerTest.shell
-
-    def test_account_summary_does_not_wait_for_exclusive_worker_lock(self):
-        self.shell('users_engine init 2')
-        ledger = self.base / 'users.json'
-        before = ledger.read_bytes()
-        with (self.base / 'users.lock').open('a') as worker:
-            fcntl.flock(worker, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            result = subprocess.run([manager.BASH, '-c', self.script('users_engine summary')],
-                                    capture_output=True, text=True, timeout=3)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn('Accounts: 0/2; ready: 0', result.stdout)
-        self.assertEqual(ledger.read_bytes(), before)
-
-    def test_account_summary_does_not_create_a_lock_file(self):
-        self.shell('users_engine init 2')
-        (self.base / 'users.lock').unlink()
-        self.shell('users_engine summary')
-        self.assertFalse((self.base / 'users.lock').exists())
 
     def test_unchanged_shortcut_and_payload_are_not_rewritten(self):
         self.shell('manager_shortcut_install')

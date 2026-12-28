@@ -1,5 +1,5 @@
-"""Stage administrator/user inbound edits; preserve route ownership, credentials and usage."""
-import copy,ipaddress,json,os,pathlib,re,secrets,shutil,socket,subprocess,sys,tempfile,uuid
+"""Stage node edits and validate the complete configuration before commit."""
+import copy,ipaddress,json,os,pathlib,re,secrets,socket,subprocess,sys,tempfile,uuid
 base,conf,binary,stage,action,*args=sys.argv[1:];base=pathlib.Path(base);conf=pathlib.Path(conf);stage=pathlib.Path(stage)
 def load(p):
  if p.is_symlink() or p.parent.is_symlink():raise ValueError('Refusing config symlink')
@@ -20,22 +20,10 @@ def port(s):
 def write(p,d):
  p.parent.mkdir(parents=True,exist_ok=True,mode=0o700);p.write_text(json.dumps(d,indent=2));p.chmod(0o600)
 generated=[];generated_cert=None
-main=load(conf);meta=load(base/'state.json');original=copy.deepcopy(main);old_meta=copy.deepcopy(meta);paths=[(conf,main,base/'state.json',meta)]
-if (base/'users.json').exists():
- ledger=load(base/'users.json')
- if ledger['owner']!='SKYBYTE user quotas v1':raise ValueError('Invalid user owner')
- for u in ledger['users']:
-  if u.get('deleted'):continue
-  if not re.fullmatch('[0-9a-f]{16}',u['id']):raise ValueError('Invalid user ID')
-  p=base/'users'/u['id'];paths.append((p/'server.json',load(p/'server.json'),p/'state.json',load(p/'state.json')))
-
-
+main=load(conf);meta=load(base/'state.json');original=copy.deepcopy(main);old_meta=copy.deepcopy(meta)
 from src.managed_ports import integrated_xhttp_ports
 
-def check_admin_port(value,protocol,adding=False):
- for _,cfg,_,_ in paths[1:]:
-  if any(i['listen_port']==value and (adding or i['type']==protocol) for i in cfg['inbounds']):raise ValueError('Port overlaps an account')
-  if protocol=='vless' and int(cfg.get('experimental',{}).get('clash_api',{}).get('external_controller','127.0.0.1:0').rsplit(':',1)[1])==value:raise ValueError('Port overlaps an account controller')
+def check_admin_port(value,protocol):
  if protocol=='vless':
   if value in integrated_xhttp_ports(base):raise ValueError('TCP port reserved by XHTTP / TCP 端口已被 XHTTP 预留')
   for p in (base/'argo-server.json',base/'warp-gateway.json'):
@@ -51,19 +39,18 @@ if action=='ipv6':
   ip=ipaddress.IPv6Address(value)
   if not ip.is_global or ip.is_multicast or ip.ipv4_mapped or ip.is_reserved:raise ValueError('Public native IPv6 required')
   if not main['inbounds']:raise ValueError('No direct node installed / 尚未安装直连节点')
- for _,cfg,_,s in paths:
-  if value=='off':
-   backup=s.pop('ipv6_backup',None)
-   if backup:
-    for i in cfg['inbounds']:i['listen']=backup['previous_listen']
-    s['listen']=backup['previous_listen']
-  else:
-   addresses={i['listen'] for i in cfg['inbounds']}
-   if len(addresses)!=1 or not addresses <= {'::','0.0.0.0'} or any(i.get('ipv6_only') for i in cfg['inbounds']):raise ValueError('Public dual-stack compatible listeners required')
-   previous=s.get('ipv6_backup',{}).get('previous_listen',next(iter(addresses)))
-   if previous not in ('::','0.0.0.0'):raise ValueError('Invalid saved listener')
-   s['ipv6_backup']={'address':str(ip),'previous_listen':previous};s['listen']='::'
-   for i in cfg['inbounds']:i['listen']='::'
+ if value=='off':
+  backup=meta.pop('ipv6_backup',None)
+  if backup:
+   for i in main['inbounds']:i['listen']=backup['previous_listen']
+   meta['listen']=backup['previous_listen']
+ else:
+  addresses={i['listen'] for i in main['inbounds']}
+  if len(addresses)!=1 or not addresses <= {'::','0.0.0.0'} or any(i.get('ipv6_only') for i in main['inbounds']):raise ValueError('Public dual-stack compatible listeners required')
+  previous=meta.get('ipv6_backup',{}).get('previous_listen',next(iter(addresses)))
+  if previous not in ('::','0.0.0.0'):raise ValueError('Invalid saved listener')
+  meta['ipv6_backup']={'address':str(ip),'previous_listen':previous};meta['listen']='::'
+  for i in main['inbounds']:i['listen']='::'
 elif action=='ports':
  vp,hp=map(port,args)
  for inbound in main['inbounds']:
@@ -79,7 +66,7 @@ elif action=='ports':
   inbound['listen_port']=value
 elif action=='address':
  value=address(args[0])
- for _,_,_,s in paths:s['ip']=value
+ meta['ip']=value
 elif action=='nat_exports':
  value=address(args[0]);ports=[]
  try:public_ip=ipaddress.ip_address(value)
@@ -96,18 +83,15 @@ elif action in ('sni','reality'):
  number=int(args[2]) if action=='reality' else None
  if number is not None and not 1<=number<=65535:raise ValueError('Invalid handshake target port')
  if not any(i['type']=='vless' for i in main['inbounds']):raise ValueError('Reality is not installed')
- for _,cfg,_,s in paths:
-  for i in cfg['inbounds']:
-   if i['type']=='vless':
-    i['tls']['server_name']=value;i['tls']['reality']['handshake']['server']=host;s['sni']=value
-    if number is not None:i['tls']['reality']['handshake']['server_port']=number
+ for i in main['inbounds']:
+  if i['type']=='vless':
+   i['tls']['server_name']=value;i['tls']['reality']['handshake']['server']=host;meta['sni']=value
+   if number is not None:i['tls']['reality']['handshake']['server_port']=number
 elif action=='tls':
  domain,cert,key=args;domain=address(domain);cert=os.path.abspath(cert);key=os.path.abspath(key)
  if 'hysteria2' not in {i['type'] for i in main['inbounds']}:raise ValueError('HY2 is not installed')
- for _,cfg,_,s in paths:
-  for i in cfg['inbounds']:
-   if i['type']=='hysteria2':i['tls'].update(server_name=domain,certificate_path=cert,key_path=key);s.update(domain=domain,cert_path=cert,cert_mode='2')
- # Managed user certificates will be copied from the selected chain on commit.
+ for i in main['inbounds']:
+  if i['type']=='hysteria2':i['tls'].update(server_name=domain,certificate_path=cert,key_path=key);meta.update(domain=domain,cert_path=cert,cert_mode='2')
 elif action in ('add','remove'):
  protocol=args[0]
  if protocol not in ('vless','hysteria2'):raise ValueError('Unsupported protocol')
@@ -115,11 +99,11 @@ elif action in ('add','remove'):
  bootstrap=action=='add' and not existing and meta.get('deployment')=='argo-only'
  if action=='remove':
   if protocol not in existing or len(existing)<2:raise ValueError('Cannot remove the final protocol')
-  for _,cfg,_,_ in paths:cfg['inbounds']=[i for i in cfg['inbounds'] if i['type']!=protocol]
+  main['inbounds']=[i for i in main['inbounds'] if i['type']!=protocol]
  else:
   if protocol in existing or (not existing and not bootstrap):raise ValueError('No managed base protocol to extend')
   value=port(args[1])
-  check_admin_port(value,protocol,True)
+  check_admin_port(value,protocol)
   listen=main['inbounds'][0]['listen'] if existing else meta.get('listen','0.0.0.0')
   if bootstrap:
    required=5 if protocol=='vless' else 6 if len(args)>3 and args[3]=='selfsigned' else 7
@@ -159,31 +143,19 @@ elif action in ('add','remove'):
    meta.update(domain=domain,cert_path=generated_cert[0] if generated_cert else cert,cert_mode=cert_mode)
    template={'type':'hysteria2','tag':'hy2','listen':listen,'listen_port':value,'users':[{'name':'user1','password':meta['hy2_password']}],'tls':{'enabled':True,'server_name':domain,'certificate_path':cert,'key_path':key}}
   main['inbounds'].append(template)
-  for p,cfg,_,s in paths[1:]:
-   user_listen=cfg['inbounds'][0]['listen']
-   with socket.socket(socket.AF_INET6 if ':' in user_listen else socket.AF_INET,socket.SOCK_STREAM if protocol=='vless' else socket.SOCK_DGRAM) as sock:
-    if protocol=='vless':sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
-    if sock.family==socket.AF_INET6:sock.setsockopt(socket.IPPROTO_IPV6,socket.IPV6_V6ONLY,0)
-    sock.bind((user_listen,cfg['inbounds'][0]['listen_port']))
-   inbound=copy.deepcopy(template);inbound['listen_port']=cfg['inbounds'][0]['listen_port'];inbound['listen']=cfg['inbounds'][0]['listen']
-   inbound['users']=[{'name':p.parent.name,**({'uuid':s['uuid'],'flow':'xtls-rprx-vision'} if protocol=='vless' else {'password':s['hy2_password']})}]
-   if protocol=='vless':s.update(public_key=meta['public_key'],sid=meta['sid'],sni=meta['sni'])
-   else:s.update(domain=domain,cert_path=cert,cert_mode=meta['cert_mode'])
-   cfg['inbounds'].append(inbound)
 elif action=='hy2':
  up,down=int(args[0]),int(args[1]);ignore=args[2]=='true';obfs=args[3]
  if not 0<=up<=100000 or not 0<=down<=100000 or args[2] not in ('true','false') or obfs not in ('none','salamander'):raise ValueError('Invalid HY2 settings')
  if ignore and (up or down):raise ValueError('Bandwidth conflicts with ignore_client_bandwidth')
  if not any(i['type']=='hysteria2' for i in main['inbounds']):raise ValueError('HY2 is not installed')
- for _,cfg,_,s in paths:
-  for i in cfg['inbounds']:
-   if i['type']!='hysteria2':continue
-   i['ignore_client_bandwidth']=ignore
-   for field,v in [('up_mbps',up),('down_mbps',down)]:
-    i.pop(field,None)
-    if v:i[field]=v
-   if obfs=='none':i.pop('obfs',None)
-   else:i.setdefault('obfs',{'type':'salamander','password':secrets.token_urlsafe(24)})
+ for i in main['inbounds']:
+  if i['type']!='hysteria2':continue
+  i['ignore_client_bandwidth']=ignore
+  for field,v in [('up_mbps',up),('down_mbps',down)]:
+   i.pop(field,None)
+   if v:i[field]=v
+  if obfs=='none':i.pop('obfs',None)
+  else:i.setdefault('obfs',{'type':'salamander','password':secrets.token_urlsafe(24)})
 else:raise ValueError('Unknown config edit')
 
 def tls_check(i):
@@ -203,28 +175,21 @@ new_hy2=[i['listen_port'] for i in main['inbounds'] if i['type']=='hysteria2']
 keep_hop=old_hy2==new_hy2
 if not keep_hop:meta['hop']=False
 planned=list(generated)
-for n,(p,cfg,mp,s) in enumerate(paths):
- types={i['type'] for i in cfg['inbounds']};s['mode']='0' if not types else '3' if len(types)==2 else '1' if 'vless' in types else '2'
- if not cfg['inbounds'] and not (p==conf and s.get('deployment')=='argo-only'):raise ValueError('Account would have no protocol')
- # Persist own private certificate copies for quota-managed accounts.
- for i in cfg['inbounds']:
-  if i['type']=='hysteria2':tls_check(i)
-  if i['type']=='hysteria2' and p!=conf:
-   for field,filename in [('certificate_path','certificate.crt'),('key_path','private.key')]:
-    src=pathlib.Path(i['tls'][field]);dest=p.parent/filename
-    staged=stage/(str(n)+'-'+filename);shutil.copyfile(src,staged);staged.chmod(0o600);planned.append([str(staged),str(dest)])
-    i['tls'][field]=str(staged)
-   s.update(cert_path=str(p.parent/'certificate.crt'),managed_certificates=[str(p.parent/'certificate.crt'),str(p.parent/'private.key')])
- candidate=stage/(str(n)+'-config.json');write(candidate,cfg)
- result=subprocess.run([binary,'check','-c',str(candidate)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=30)
- if result.returncode:raise ValueError('Candidate configuration failed validation')
- if p==conf and generated_cert:
-  for i in cfg['inbounds']:
-   if i['type']=='hysteria2':i['tls'].update(certificate_path=generated_cert[0],key_path=generated_cert[1])
- if p!=conf:
-  for i in cfg['inbounds']:
-   if i['type']=='hysteria2':i['tls'].update(certificate_path=str(p.parent/'certificate.crt'),key_path=str(p.parent/'private.key'))
- write(candidate,cfg);planned.append([str(candidate),str(p)])
- sm=stage/(str(n)+'-state.json');write(sm,s);planned.append([str(sm),str(mp)])
+types={i['type'] for i in main['inbounds']}
+meta['mode']='0' if not types else '3' if len(types)==2 else '1' if 'vless' in types else '2'
+if not types and meta.get('deployment')!='argo-only':raise ValueError('Cannot remove the final protocol')
+for i in main['inbounds']:
+ if i['type']=='hysteria2':tls_check(i)
+candidate=stage/'0-config.json'
+write(candidate,main)
+result=subprocess.run([binary,'check','-c',str(candidate)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=30)
+if result.returncode:raise ValueError('Candidate configuration failed validation')
+if generated_cert:
+ for i in main['inbounds']:
+  if i['type']=='hysteria2':i['tls'].update(certificate_path=generated_cert[0],key_path=generated_cert[1])
+ write(candidate,main)
+sm=stage/'0-state.json'
+write(sm,meta)
+planned.extend([[str(candidate),str(conf)],[str(sm),str(base/'state.json')]])
 write(stage/'plan.json',planned)
 if keep_hop:write(stage/'keep-hopping',True)

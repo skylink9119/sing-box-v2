@@ -41,9 +41,9 @@ deployment_apply_selected(){ echo "EXTRAS=$*"; }
 
     def test_guided_choices_and_cancellation_do_not_download_or_change_nodes(self):
         code='xhttp_command(){ echo "INSTALL=$* NAME=$XHTTP_NAME"; };deployment_apply_selected(){ echo "EXTRAS=$*"; };xhttp_guided_install'
-        r=self.shell(code,input='My XHTTP\nn\nn\nn\ny\n')
+        r=self.shell(code,input='e\nMy XHTTP\nn\nn\nn\ny\n')
         self.assertIn('INSTALL=guided NAME=My XHTTP',r.stdout);self.assertIn('EXTRAS=0 0 0 xhttp',r.stdout)
-        r=self.shell(code,input='My XHTTP\ny\nn\ny\nn\n')
+        r=self.shell(code,input='e\nMy XHTTP\ny\nn\ny\nn\n')
         self.assertNotIn('INSTALL=',r.stdout);self.assertFalse((self.base/'xhttp-core').exists())
 
     @unittest.skipUnless(XRAY,'official Xray required')
@@ -51,7 +51,7 @@ deployment_apply_selected(){ echo "EXTRAS=$*"; }
         self.configure('2');before=(self.config/'config.json').read_bytes();root=self.core()
         code=self.mocks()+'''systemctl(){ case $1 in is-active) [[ -f "$SYSTEMD_DIR/skybyte-sb-xhttp.service" ]];;is-enabled)return 1;;*)return 0;;esac; }
 xhttp_guided_install xhttp-reality'''
-        r=self.shell(code,input='Auto XHTTP\nn\nn\nn\ny\n')
+        r=self.shell(code,input='e\nAuto XHTTP\nn\nn\nn\ny\n')
         state=json.loads((root/'state.json').read_text());node=state['nodes']['xhttp-reality']
         self.assertEqual(node['port'],443);self.assertEqual(node['sni'],'addons.mozilla.org')
         self.assertEqual(node['address'],'8.8.8.8');self.assertTrue(node['path'].startswith('/'))
@@ -68,7 +68,7 @@ xhttp_guided_install xhttp-reality'''
     @unittest.skipUnless(XRAY,'official Xray required')
     def test_failed_service_start_removes_new_node_config_and_preserves_other_files(self):
         root=self.core();note=root/'notes.txt';note.write_text('keep')
-        r=self.shell(self.mocks(True)+'xhttp_guided_install',input='Auto XHTTP\nn\nn\nn\ny\n',ok=False)
+        r=self.shell(self.mocks(True)+'xhttp_guided_install',input='e\nAuto XHTTP\nn\nn\nn\ny\n',ok=False)
         self.assertNotEqual(r.returncode,0);self.assertEqual(note.read_text(),'keep')
         self.assertFalse((root/'config.json').exists());self.assertFalse((root/'state.json').exists())
         self.assertFalse((self.root/'systemd/skybyte-sb-xhttp.service').exists())
@@ -79,7 +79,7 @@ xhttp_guided_install xhttp-reality'''
         self.configure('1');cfg=json.loads((self.config/'config.json').read_text())
         cfg['inbounds'][0]['listen_port']=443;(self.config/'config.json').write_text(json.dumps(cfg))
         before=(self.config/'config.json').read_bytes()
-        r=self.shell(self.mocks()+'xhttp_guided_install',input='Auto XHTTP\nn\nn\nn\ny\n',ok=False)
+        r=self.shell(self.mocks()+'xhttp_guided_install',input='e\nAuto XHTTP\nn\nn\nn\ny\n',ok=False)
         self.assertNotEqual(r.returncode,0);self.assertIn('TCP',r.stderr)
         self.assertNotIn('UNEXPECTED',r.stdout+r.stderr)
         self.assertFalse((self.base/'xhttp/state.json').exists())
@@ -102,7 +102,7 @@ xhttp_guided_install xhttp-reality'''
         code=self.mocks()+'''systemctl(){ case $1 in is-active) [[ -f "$SYSTEMD_DIR/skybyte-sb-xhttp.service" ]];;is-enabled)return 1;;*)return 0;;esac; }
 export SSL_CERT_FILE='''+shlex.quote(str(self.cert))+'''
 xhttp_guided_install xhttp-tls'''
-        inputs='Auto TLS\nnode.example\n'+str(self.cert)+'\n'+str(self.key)+'\nn\nn\nn\nn\ny\n'
+        inputs='node.example\n'+str(self.cert)+'\n'+str(self.key)+'\nn\ne\nAuto TLS\nn\nn\nn\ny\n'
         before=self.cert.read_bytes(),self.key.read_bytes()
         r=self.shell(code,input=inputs)
         node=json.loads((root/'state.json').read_text())['nodes']['xhttp-tls']
@@ -115,7 +115,7 @@ xhttp_guided_install xhttp-tls'''
         self.configure('2');before=(self.config/'config.json').read_bytes();root=self.core()
         setup=self.mocks()+'''systemctl(){ case $1 in is-active) [[ -f "$SYSTEMD_DIR/skybyte-sb-xhttp.service" ]];;is-enabled)return 1;;*)return 0;;esac; }
 xhttp_guided_install'''
-        self.shell(setup,input='Auto XHTTP\nn\nn\nn\ny\n')
+        self.shell(setup,input='e\nAuto XHTTP\nn\nn\nn\ny\n')
         note=root/'my-note.txt';note.write_text('keep')
         result=self.shell(self.mocks()+'xhttp_command purge',input='y\n')
         self.assertEqual(note.read_text(),'keep');self.assertEqual((self.config/'config.json').read_bytes(),before)
@@ -130,14 +130,14 @@ xhttp_guided_install'''
 '''
             if missing:
                 code+='command(){ if [[ $* == "-v ss" ]];then return 1;fi;builtin command "$@"; }\n'
-            result=self.shell(code+'xhttp_guided_install',input='Auto XHTTP\nn\nn\nn\ny\n',ok=False)
+            result=self.shell(code+'xhttp_guided_install',input='e\nAuto XHTTP\nn\nn\nn\ny\n',ok=False)
             self.assertIn('--phase environment',result.stderr)
             self.assertEqual('--dependencies-ready' in result.stderr, not missing)
             self.assertNotIn('UNEXPECTED_APT',result.stdout)
 
     def test_failed_latest_lookup_does_not_install_a_core_or_a_node(self):
         code=self.mocks()+'''apt_install(){ :; };ss(){ :; };xhttp_latest(){ return 1; };xhttp_guided_install'''
-        r=self.shell(code,input='Auto XHTTP\nn\nn\nn\ny\n',ok=False)
+        r=self.shell(code,input='e\nAuto XHTTP\nn\nn\nn\ny\n',ok=False)
         self.assertNotEqual(r.returncode,0);self.assertFalse((self.base/'xhttp-core/xray').exists())
         self.assertFalse((self.base/'xhttp/state.json').exists())
 
@@ -160,7 +160,7 @@ xhttp_guided_install'''
 xhttp_latest(){ echo v26.10.31; }
 systemctl(){ case $1 in is-active) [[ -f "$SYSTEMD_DIR/skybyte-sb-xhttp.service" ]];;is-enabled)return 1;;*)return 0;;esac; }
 xhttp_guided_install'''
-        self.shell(self.mocks()+wrapper,input='First XHTTP\nn\nn\nn\ny\n')
+        self.shell(self.mocks()+wrapper,input='e\nFirst XHTTP\nn\nn\nn\ny\n')
         self.assertIn('--tag v26.10.31',(self.base/'download.args').read_text())
         self.assertTrue((self.base/'xhttp-core/xray').exists())
         self.assertFalse((self.config/'config.json').exists());self.assertFalse((self.base/'state.json').exists())
@@ -169,7 +169,7 @@ xhttp_guided_install'''
     def test_common_firewall_and_full_backup_include_xhttp(self):
         self.configure('2');root=self.core()
         setup=self.mocks()+'''systemctl(){ case $1 in is-active) [[ -f "$SYSTEMD_DIR/skybyte-sb-xhttp.service" ]];;is-enabled)return 1;;*)return 0;;esac; };xhttp_guided_install'''
-        self.shell(setup,input='XHTTP\nn\nn\nn\ny\n')
+        self.shell(setup,input='e\nXHTTP\nn\nn\nn\ny\n')
         r=self.shell('ufw(){ echo "ALLOW=$*"; };firewall_allow_protocols')
         self.assertIn('ALLOW=allow 443/tcp',r.stdout)
         r=self.shell('systemctl(){ return 1; };backup')
@@ -181,7 +181,7 @@ xhttp_guided_install'''
     def test_complete_uninstall_supports_xhttp_only_and_keeps_unmanaged_binary(self):
         root=self.core()
         setup=self.mocks()+'''systemctl(){ case $1 in is-active) [[ -f "$SYSTEMD_DIR/skybyte-sb-xhttp.service" ]];;is-enabled)return 1;;*)return 0;;esac; };xhttp_guided_install'''
-        self.shell(setup,input='XHTTP\nn\nn\nn\ny\n')
+        self.shell(setup,input='e\nXHTTP\nn\nn\nn\ny\n')
         self.shell(self.mocks()+'uninstall_manager',input='y\n')
         self.assertTrue(self.bin.exists());self.assertFalse((root/'state.json').exists())
         self.assertFalse((self.base/'xhttp-core/xray').exists())

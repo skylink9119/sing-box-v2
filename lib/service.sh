@@ -165,7 +165,6 @@ apply_update() (
  if [[ -f $BASE/warp-gateway.json ]];then core_config_check "$candidate" "$BASE/warp-gateway.json" || return 1;fi
  core_config_check "$candidate" "$CONF" || return 1
  if [[ -f $BASE/argo-server.json ]];then core_config_check "$candidate" "$BASE/argo-server.json" || return 1;fi
- if [[ -f $BASE/users.json ]];then users_guard && users_engine validate "$candidate" || return 1;fi
  say '正在备份当前内核和配置……' 'Backing up the current core and configuration…'
  snap=$(backup) || return 1
  # Keep both sides of the rename on the binary's filesystem.
@@ -179,7 +178,7 @@ apply_update() (
   core_units+=(skybyte-warp-gateway.service)
  fi
  core_units+=(sing-box.service)
- for unit in skybyte-argo-node.service skybyte-argo-tunnel.service skybyte-users.service;do
+ for unit in skybyte-argo-node.service skybyte-argo-tunnel.service;do
   if [[ -f $SYSTEMD_DIR/$unit ]] && systemctl is-active --quiet "$unit";then core_units+=("$unit");fi
  done
  chmod 755 "$candidate" || return 1
@@ -282,7 +281,7 @@ service_manager(){
     3) confirm "$(L '重启 sing-box？' 'Restart sing-box?')" || return 0
        "$BIN" check -c "$CONF" || return 1
        systemctl restart sing-box ;;
-    4) warn "$(L '管理员直连节点将断开连接；Argo 和受限用户请单独管理' 'Admin direct nodes will disconnect; manage Argo and quota users separately')"
+    4) warn "$(L '管理员直连节点将断开连接；Argo请单独管理' 'Admin direct nodes will disconnect; manage Argo separately')"
        confirm "$(L '停止 sing-box？' 'Stop sing-box?')" || return 0
        systemctl stop sing-box ;;
     5) confirm "$(L '设置开机自启？' 'Enable sing-box at boot?')" || return 0

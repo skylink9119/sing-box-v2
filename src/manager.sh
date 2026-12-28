@@ -8,7 +8,7 @@
 set -Eeuo pipefail
 umask 077
 SCRIPT_PATH="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/$(basename -- "${BASH_SOURCE[0]}")"
-MANAGER_VERSION=3.1.6
+MANAGER_VERSION=3.2.0
 CORE_RECOMMENDED=1.14.4
 BASE=/etc/singbox-v2
 CONF=/etc/sing-box/config.json
@@ -30,6 +30,7 @@ HAPROXY_RUNTIME_DIR=/run/systemd/system
 
 # Source composition only. VPS installations use the generated standalone payload.
 # @include lib/common.sh
+# @include lib/upgrade.sh
 # @include lib/detect.sh
 # @include lib/backup.sh
 # @include lib/service.sh
@@ -41,7 +42,6 @@ HAPROXY_RUNTIME_DIR=/run/systemd/system
 # @include modules/deployment.sh
 # @include modules/wizard.sh
 # @include modules/hysteria2.sh
-# @include lib/users.sh
 # @include modules/argo.sh
 # @include lib/lifecycle.sh
 # @include lib/operations.sh

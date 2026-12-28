@@ -99,7 +99,7 @@ uninstall_manager''',input='y\n',ok=False)
         old = (manager.ROOT/'singbox-v2.sh').read_bytes()
         (self.root/'manager-lib').write_bytes(old)
         (self.base/'subscriptions.json').write_text('{}')
-        r = self.shell('''online_guard(){ :; };users_guard(){ :; };argo_guard(){ :; }
+        r = self.shell('''online_guard(){ :; };argo_guard(){ :; }
 systemctl(){ echo "$*" >> "$BASE/calls"; [[ $1 != start ]]; }
 printf 'echo 9.0.0\\n' > "$BASE/candidate"
 manager_update_apply "$BASE/candidate" 9.0.0 "$BASE/snap"''',ok=False)

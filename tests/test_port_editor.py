@@ -6,10 +6,6 @@ class PortEditorTests(unittest.TestCase):
  script=manager.ManagerTest.script
  shell=manager.ManagerTest.shell
  configure=manager.ManagerTest.configure
- user_setup=manager.ManagerTest.user_setup
- add_user=manager.ManagerTest.add_user
- user_db=manager.ManagerTest.user_db
- save_user_db=manager.ManagerTest.save_user_db
  def inactive(self):return 'systemctl(){ return 1; }; '
  def set_ports(self,vp=24443,hp=34443):
   p=self.config/'config.json';cfg=json.loads(p.read_text())
@@ -21,15 +17,14 @@ class PortEditorTests(unittest.TestCase):
    result=self.shell(call,input='\n');self.assertIn('34443',result.stdout)
    self.assertNotIn('Reality TCP',result.stdout);self.assertIn('Ports unchanged',result.stdout)
    self.assertEqual((self.config/'config.json').read_bytes(),before)
- def test_tcp_edit_keeps_hy2_accounts_credentials_and_ipv6_exports(self):
-  self.user_setup();identity=self.add_user();self.set_ports()
+ def test_tcp_edit_keeps_hy2_credentials_and_ipv6_exports(self):
+  self.configure();self.set_ports()
   self.shell(self.inactive()+'configuration_apply ipv6 2001:4860:4860::8888')
-  before=json.loads((self.config/'config.json').read_text());ledger=(self.base/'users.json').read_bytes()
-  user=(self.base/'users'/identity/'server.json').read_bytes();number=manager.port()
+  before=json.loads((self.config/'config.json').read_text())
+  number=manager.port()
   result=self.shell(self.inactive()+'edit_node_ports',input=str(number)+'\n\ny\n')
   new=json.loads((self.config/'config.json').read_text());expected=json.loads(json.dumps(before));expected['inbounds'][0]['listen_port']=number
-  self.assertEqual(new,expected);self.assertEqual((self.base/'users.json').read_bytes(),ledger)
-  self.assertEqual((self.base/'users'/identity/'server.json').read_bytes(),user)
+  self.assertEqual(new,expected)
   links=[urllib.parse.urlsplit(s) for s in (self.base/'nodes.txt').read_text().splitlines()]
   self.assertEqual([i.port for i in links],[number,34443,number,34443]);self.assertIn('Ports updated',result.stdout)
  def test_invalid_cancel_and_normalized_unchanged_do_not_write(self):

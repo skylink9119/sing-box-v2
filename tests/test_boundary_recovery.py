@@ -14,10 +14,6 @@ class BoundaryRecoveryTests(unittest.TestCase):
     script=manager.ManagerTest.script
     shell=manager.ManagerTest.shell
     configure=manager.ManagerTest.configure
-    user_setup=manager.ManagerTest.user_setup
-    add_user=manager.ManagerTest.add_user
-    user_db=manager.ManagerTest.user_db
-    save_user_db=manager.ManagerTest.save_user_db
 
     def hopping(self):
         p=self.base/'state.json';state=json.loads(p.read_text());state.update(hop=True,hop_start=20000,hop_end=30000);p.write_text(json.dumps(state))
@@ -56,16 +52,16 @@ class BoundaryRecoveryTests(unittest.TestCase):
         self.assertNotIn('Traceback',r.stderr)
         r=self.shell('hop --menu',ok=False);self.assertIn('HY2 not installed',r.stderr);self.assertNotIn('Traceback',r.stderr)
 
-    def test_firewall_inventory_includes_accounts_subscription_and_stopped_haproxy(self):
-        self.user_setup();self.add_user();user_port=self.user_db()['users'][0]['port']
+    def test_firewall_inventory_includes_subscription_and_stopped_haproxy(self):
+        self.configure()
         relay=self.base/'haproxy';relay.mkdir();(relay/'state.json').write_text(json.dumps({'owner':'SKYBYTE HAProxy TCP v1','schema':1,'rules':[{'port':18443}]}))
         (self.base/'subscriptions.json').write_text(json.dumps({'owner':online.OWNER,'schema':1,'host':'node.example','port':18444,'cert':str(self.cert),'key':str(self.key),'tokens':{}}))
         r=self.shell('haproxy_guard(){ :; };ufw(){ echo "ALLOW=$*"; };firewall_allow_protocols')
-        for rule in ['18443/tcp','18444/tcp',str(user_port)+'/tcp',str(user_port)+'/udp']:
+        for rule in ['18443/tcp','18444/tcp','443/tcp','443/udp']:
             self.assertIn('ALLOW=allow '+rule,r.stdout)
 
     def test_automatic_firewall_accepts_known_services_and_link_local_listener(self):
-        self.user_setup();self.add_user();port=self.user_db()['users'][0]['port']
+        self.configure();port=443
         defaults=self.root/'ufw-defaults';defaults.write_text('IPV6=yes\n')
         code='UFW_DEFAULTS='+shlex.quote(str(defaults))+'''\ndetect_ssh_ports(){ SSH_PORTS=22; };deployment_firewall_gate(){ :; }
 ufw(){ case "$*" in status) if [[ -f "$BASE/enabled" ]];then echo 'Status: active';else echo 'Status: inactive';fi;;'--force enable') touch "$BASE/enabled";;esac; }
@@ -90,49 +86,6 @@ deployment_firewall'''
         self.assertNotEqual((self.config/'hy2-added.crt').read_bytes(),first)
         self.assertEqual(json.loads((self.config/'config.json').read_text())['inbounds'][-1]['type'],'hysteria2')
 
-    def test_reset_unreachable_api_retains_usage_and_has_actionable_error(self):
-        self.user_setup();uid=self.add_user();data=self.user_db();data['users'][0].update(running=True,generation='test',api_port=manager.port(),upload=1234);self.save_user_db(data)
-        r=self.shell('users_engine reset '+uid,ok=False)
-        self.assertNotEqual(r.returncode,0);self.assertIn('usage retained',r.stderr);self.assertNotIn('Traceback',r.stderr)
-        self.assertEqual(self.user_db()['users'][0]['upload'],1234)
-
-    def test_deleted_user_without_directory_restores_without_resurrection(self):
-        self.user_setup();uid=self.add_user();self.shell('users_engine delete '+uid);shutil.rmtree(self.base/'users'/uid)
-        destination=self.base/'snapshot';destination.mkdir();self.shell('users_engine backup '+shlex.quote(str(destination)))
-        self.shell('users_engine restore '+shlex.quote(str(destination)))
-        self.assertTrue(self.user_db()['users'][0]['deleted']);self.assertFalse((self.base/'users'/uid).exists())
-
-    def test_restored_user_config_matches_retained_ports_secret_and_policy(self):
-        self.user_setup();uid=self.add_user();destination=self.base/'snapshot';destination.mkdir();self.shell('users_engine backup '+shlex.quote(str(destination)))
-        data=self.user_db();record=data['users'][0];record.update(port=manager.port(),api_port=manager.port(),api_secret='rotated-private-controller-secret',upload=12345,quota_bytes=99999999);self.save_user_db(data)
-        self.shell('users_engine restore '+shlex.quote(str(destination)))
-        cfg=json.loads((self.base/'users'/uid/'server.json').read_text());current=self.user_db()['users'][0]
-        self.assertTrue(all(i['listen_port']==current['port'] for i in cfg['inbounds']))
-        self.assertEqual(cfg['experimental']['clash_api'],{'external_controller':'127.0.0.1:'+str(current['api_port']),'secret':current['api_secret']})
-        self.assertEqual(current['upload'],12345);self.assertEqual(current['quota_bytes'],99999999)
-
-    @unittest.skipUnless(manager.SB,'real core required')
-    def test_bad_user_file_isolated_without_stopping_healthy_user(self):
-        self.user_setup(3,real=True);uid=self.add_user('Fault');healthy=self.add_user('Healthy')
-        proc=subprocess.Popen([manager.BASH,'-c',self.script('users_engine watch')],stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True)
-        try:
-            until=time.monotonic()+12
-            while time.monotonic()<until:
-                if all(u.get('running') for u in self.user_db()['users']):break
-                self.assertIsNone(proc.poll());time.sleep(.1)
-            else:self.fail('Users never became ready')
-            target=self.root/'outside';target.write_text('preserve');log=self.base/'users'/uid/'core.log';log.unlink();log.symlink_to(target)
-            until=time.monotonic()+8
-            while time.monotonic()<until:
-                data={u['id']:u for u in self.user_db()['users']}
-                if data[uid].get('failure_reason')=='files' and not data[uid].get('running'):break
-                time.sleep(.1)
-            else:self.fail('Fault was not isolated')
-            self.assertIsNone(proc.poll());self.assertTrue(data[healthy]['running']);self.assertTrue(data[uid]['metering_blocked']);self.assertEqual(target.read_text(),'preserve')
-        finally:
-            if proc.poll() is None:proc.terminate()
-            proc.communicate(timeout=10)
-
     def test_invalid_numeric_domain_and_ip_sni_rejected_but_ip_targets_work(self):
         for name in ['999.999.999.999','1.1.1.1','host.123','singlelabel']:
             with self.subTest(name=name),self.assertRaises(ValueError):core.domain(name)
@@ -148,10 +101,10 @@ deployment_firewall'''
                 self.assertIn('STATUS=0',r.stdout);self.assertNotIn('Operation failed',r.stderr)
 
     def test_failed_backup_removed_and_interrupted_marker_is_refused(self):
-        self.configure('1');(self.base/'users.json').write_text('{}')
-        r=self.shell('users_guard(){ :; };users_engine(){ return 1; };backup',ok=False)
+        self.configure('1')
+        r=self.shell('backup_engine(){ return 1; };backup',ok=False)
         self.assertNotEqual(r.returncode,0);self.assertEqual(list(self.backups.iterdir()),[])
-        (self.base/'users.json').unlink();snapshot=Path(self.shell('backup').stdout.strip());(snapshot/'.incomplete').write_text('interrupted')
+        snapshot=Path(self.shell('backup').stdout.strip());(snapshot/'.incomplete').write_text('interrupted')
         self.assertNotEqual(self.shell('backup_engine preflight '+shlex.quote(str(snapshot)),ok=False).returncode,0)
 
     def test_cancel_xhttp_only_uninstall_stays_in_main(self):
@@ -191,9 +144,9 @@ deployment_firewall'''
         try:
             with patch.object(online,'authorize',return_value=None):
                 client=http.client.HTTPConnection(*server.server_address,timeout=3);client.request('GET','/s/'+('a'*43)+'/singbox');response=client.getresponse();response.read();self.assertEqual(response.status,404);client.close()
-            self.assertEqual(server.rates,{})
-            for i in range(60):self.assertTrue(server.allow('2001:db8:'+str(i)+'::1','same-account'))
-            self.assertFalse(server.allow('2001:db8:999::1','same-account'));self.assertEqual(len(server.rates),1)
+            self.assertEqual(server.count,0)
+            for _ in range(60):self.assertTrue(server.allow())
+            self.assertFalse(server.allow());self.assertEqual(server.count,60)
         finally:server.shutdown();server.server_close();thread.join(timeout=3)
 
     def test_interactive_installer_cleans_manifest_before_exec(self):
@@ -239,14 +192,6 @@ helper(){ return 1; };xhttp_install_automatic"""
         (self.base/'shadowrocket-native-nodes.txt').write_text('hysteria2://demo@127.0.0.1:443#First\nhysteria2://demo@127.0.0.1:444#Second\n')
         r=self.shell('TRACE='+shlex.quote(str(trace))+';exports(){ :; };python3(){ echo call >> "$TRACE";command python3 "$@"; };qrencode(){ cat >/dev/null;echo QR; };shadowrocket_qr')
         self.assertEqual(len(trace.read_text().splitlines()),1);self.assertIn('First',r.stdout);self.assertIn('Second',r.stdout);self.assertEqual(r.stdout.count('QR\n'),2)
-
-    def test_restore_refuses_retained_user_port_conflicting_with_restored_admin(self):
-        self.user_setup();uid=self.add_user();destination=self.base/'snapshot';destination.mkdir();self.shell('users_engine backup '+shlex.quote(str(destination)))
-        data=self.user_db();port=data['users'][0]['port']
-        p=self.config/'config.json';cfg=json.loads(p.read_text());cfg['inbounds'][0]['listen_port']=port;p.write_text(json.dumps(cfg))
-        user_config=self.base/'users'/uid/'server.json';before=user_config.read_bytes()
-        r=self.shell('users_engine restore '+shlex.quote(str(destination)),ok=False)
-        self.assertNotEqual(r.returncode,0);self.assertIn('conflicts',r.stderr);self.assertEqual(user_config.read_bytes(),before)
 
     @unittest.skipUnless(manager.SB,'real core required')
     def test_certificate_absolute_paths_keep_live_renewal_symlinks(self):

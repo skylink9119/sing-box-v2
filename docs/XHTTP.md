@@ -5,7 +5,7 @@
 
 | 选择 | 功能与默认参数 |
 |---|---|
-| 1 | XHTTP + Reality 自动向导：名称、BBR/UFW/二维码选择、最终 y；TCP 443、自动公网地址、addons.mozilla.org:443、随机路径、auto 模式 |
+| 1 | XHTTP + Reality 自动向导：y 按默认方案安装，e 修改名称和配套选项；TCP 443、自动公网地址、addons.mozilla.org:443、随机路径、auto 模式 |
 | 2 | XHTTP + TLS/CDN 自动向导：先收集证书域名、可信 fullchain 与匹配私钥文件、CDN 选择，再收集配套选项并确认；TCP 2053、随机路径；CDN 默认 packet-up，直连 auto |
 | 3 / 4 / 5 | 节点链接与 Xray 客户端 JSON / 保密参数 / 本机二维码 |
 | 6 | 服务启停、日志及配置检查；操作后留在子菜单 |
@@ -27,7 +27,7 @@ BBR/UFW/二维码复用公共配套模块。UFW 启用前先确认实际 SSH 监
 - sing-box 原有路径与 `sing-box.service` 保持原样。
 - XHTTP 配置/凭据/导出：`/etc/singbox-v2/xhttp`；核心：`/etc/singbox-v2/xhttp-core/xray`；服务：`skybyte-sb-xhttp.service`。
 - 安装、编辑、更新和卸载共用 sing-box 管理锁；等待菜单输入时释放锁。检查停止服务所预留的 TCP 端口，避免双内核抢占端口。
-- XHTTP URI、二维码、`client-xhttp-*.json` 和独立 Base64 导出供支持 XHTTP 的客户端使用。现有 sing-box JSON、Mihomo YAML、用户配额、个人 HTTPS 订阅与 WARP 设置仍针对 sing-box，未将 XHTTP 填进不兼容格式或声称共享计量。
+- XHTTP URI、二维码、`client-xhttp-*.json` 和独立 Base64 导出供支持 XHTTP 的客户端使用。现有 sing-box JSON、Mihomo YAML、主节点 HTTPS 订阅与 WARP 设置仍针对 sing-box，未将 XHTTP 填进不兼容格式。
 - sing-box 完整备份附带 `xhttp.tar.gz`，独立恢复用 b → 11 → 10；sing-box 恢复不会悄悄改写 XHTTP。完整卸载会备份并移除本项目管理的两类节点；XHTTP 单独卸载不会删除 sing-box。
 - 不自动接管已有独立 Xray 项目、`/etc/skybyte-xray` 或 `skybyte-xray.service`；它们的配置、密钥和服务均不覆盖。旧项目如占用端口，需先备份并人工停用或选择其它空闲端口。
 - 参数、链接、二维码和备份均留在 VPS；不要公开。请安装并开启防火墙，先放行 SSH 与实际端口。

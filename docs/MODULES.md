@@ -7,7 +7,7 @@ The Bash source is organized by responsibility for future work; existing menu an
 |---|---|---|
 | 界面 / UI | `lib/common.sh`, `lib/menu.sh` | 语言、颜色、输入、确认和菜单；保持主菜单字母与子菜单数字。 |
 | 服务器 / Server | `lib/detect.sh`, `lib/packages.sh`, `lib/service.sh`, `lib/firewall.sh` | 环境检查、依赖、服务、防火墙和 BBR；复用现有事务与回退。 |
-| 流量 / Traffic | `lib/traffic.sh`, `lib/users.sh` | sing-box：vnStat、用户配额与有效期。Xray：现有流媒体/线路/测速；不包含用户配额服务。 |
+| 流量 / Traffic | `lib/traffic.sh` | vnStat 网卡流量统计 |
 | 订阅 / Subscription | `lib/subscription.sh`, `lib/subscription_exports.sh`, `lib/online.sh` | 复用现有客户端导出、HTTPS 个人订阅。 |
 | 协议 / Protocol | `modules/install.sh`, `modules/reality.sh`, `modules/hysteria2.sh`, `modules/argo.sh` | 协议安装与诊断；共用端口、证书、服务和备份能力。 |
 | 网络扩展 / Networking | `modules/ipv6.sh`, `modules/warp.sh` | 复用已有 IPv6 / WARP 检测与应用流程。 |
@@ -73,11 +73,11 @@ The builder compiles the assembled Python before writing it. `--check` detects s
 backends as well as stale Bash payloads. The generated Python entry point remains
 available for development/tests; the VPS receives the same standalone Bash layout.
 
-资源与容量报告：`src/resources.py` 负责只读进程快照、PSS、可见 cgroup 限制和保守容量估算，由 `lib/operations.sh` 调用；不改变账号进程或配额策略。
+资源报告由 `lib/operations.sh` 调用 `src/resources.py`，查看进程、PSS、可见 cgroup 限制和负载。
 
 自动配套部署：`modules/deployment.sh` 编排二维码工具、BBR、UFW 与 HY2 跳跃；`src/deployment_checks.py` 只读检查既有规则。新安装在节点事务提交后再进入此可选流程，失败不撤销已安装节点。
 
-前置安装向导：`modules/wizard.sh` 只收集协议、名称和配套选项并显示默认计划；确认前不安装、不写节点文件。确认后调用既有安装事务，提交后由 `deployment_apply_selected` 执行所选步骤。手动安装通过 a → 9 保留。
+前置安装向导：`modules/wizard.sh` 只收集协议、名称和配套选项并显示默认计划；确认前不安装、不写节点文件。确认后调用既有安装事务，提交后由 `deployment_apply_selected` 执行所选步骤。手动安装通过 a → 6 保留。
 
 ### 离线二维码
 

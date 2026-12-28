@@ -52,6 +52,3 @@ printf '%s\n' 'ba3ce607747a07f948fc35780e108a4a7c7f552a38b9bd4d115f313ebcb89c20 
 gzip -d work/tools/mihomo.gz
 chmod 755 work/tools/mihomo
 SING_BOX_BIN="$PWD/work/tools/sing-box" XRAY_BIN="$PWD/work/tools/xray" MIHOMO_BIN="$PWD/work/tools/mihomo" python3 -m unittest discover -s tests -v
-SING_BOX_BIN="$PWD/work/tools/sing-box" python3 scripts/benchmark_users.py --engine "$PWD/work/tools/sing-box" --counts 10,30,50 --output work/account-benchmark.json
-chmod 755 work
-chmod 644 work/account-benchmark.json

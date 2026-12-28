@@ -46,28 +46,38 @@ warp_loopback(){
  done < <(printf '%s\n' "$listeners" | awk '{print $4}')
 }
 warp_resume(){
- local admin=$1 argo=$2 users=$3
+ local admin=$1 argo=$2
  if [[ $admin == true ]]; then systemctl restart sing-box.service && service_healthy || return 1; fi
  if [[ $argo == true ]]; then systemctl restart skybyte-argo-node.service && systemctl is-active --quiet skybyte-argo-node.service || return 1; fi
- if [[ $users == true ]]; then systemctl start skybyte-users.service && systemctl is-active --quiet skybyte-users.service || return 1; fi
+}
+# The routing engine validates all candidates and publishes them atomically.
+# Do not interrupt active connections when a candidate fails validation.
+routing_apply(){
+ local operation=$1 mode=$2 snap admin=false argo=false
+ snap=$(backup) || return 1
+ if systemctl is-active --quiet sing-box.service;then admin=true;fi
+ if [[ -f $BASE/argo-state.json ]] && systemctl is-active --quiet skybyte-argo-node.service;then argo=true;fi
+ warp_engine "$@" || return 1
+ if ! warp_resume "$admin" "$argo";then
+  if warp_engine restore "$snap" && warp_resume "$admin" "$argo";then
+   err "$(L '重启失败，已恢复原出站策略和服务。' 'Restart failed. Previous routing and services restored.')"
+  else
+   err "$(L '回滚未完成，请检查服务和备份：' 'Rollback incomplete. Check services and backup: ')$snap"
+  fi
+  return 1
+ fi
+ if [[ $operation == relay_switch ]];then
+  ok "$(L '中转出站模式已应用：' 'Relay routing applied: ')$mode"
+ else
+  ok "$(L '已应用出站模式：' 'Outbound mode applied: ')$mode"
+ fi
+ say "备份：$snap" "Backup: $snap"
 }
 warp_switch(){
- local mode=$1 port=$2 udp=$3 domains=$4 snap admin=false argo=false users=false
- check_owned && warp_guard && users_guard && argo_guard || return 1
- if [[ $mode != direct ]]; then warp_loopback "$port" && warp_verify "$port" || return 1; fi
- snap=$(backup) || return 1
- if systemctl is-active --quiet sing-box.service; then admin=true; fi
- if [[ -f $BASE/argo-state.json ]] && systemctl is-active --quiet skybyte-argo-node.service; then argo=true; fi
- if [[ -f $BASE/users.json ]] && systemctl is-active --quiet skybyte-users.service; then users=true; users_stop || return 1; fi
- if ! warp_engine switch "$mode" "$port" "$udp" "$domains"; then warp_resume "$admin" "$argo" "$users" || :; return 1; fi
- if ! warp_resume "$admin" "$argo" "$users"; then
-  [[ $users != true ]] || users_stop || :
-  warp_engine restore "$snap" || return 1
-  warp_resume "$admin" "$argo" "$users" || :
-  err "$(L 'WARP 分流重启失败，已回滚路由' 'WARP restart failed; routing rolled back')"; return 1
- fi
- ok "$(L '已应用出站模式：' 'Outbound mode applied: ')$mode"
- say "备份：$snap" "Backup: $snap"
+ local mode=$1 port=$2 udp=$3 domains=$4
+ check_owned && warp_guard && argo_guard || return 1
+ if [[ $mode != direct ]];then warp_loopback "$port" && warp_verify "$port" || return 1;fi
+ routing_apply switch "$mode" "$port" "$udp" "$domains"
 }
 warp_proxy_capability(){
  python3 - "$1" <<'PY_SOCKS_CAP'

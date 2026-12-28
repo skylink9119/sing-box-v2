@@ -18,9 +18,6 @@ class AuditTest(unittest.TestCase):
     script = manager.ManagerTest.script
     shell = manager.ManagerTest.shell
     configure = manager.ManagerTest.configure
-    user_setup = manager.ManagerTest.user_setup
-    add_user = manager.ManagerTest.add_user
-    user_db = manager.ManagerTest.user_db
 
     def installer(self, extra='', candidate=None):
         directory = self.root/'installer'
@@ -121,7 +118,7 @@ restore'''
         self.assertEqual(unknown.read_text(),'current unrelated');self.assertFalse(list(self.base.glob('restore.*')))
 
     def test_node_edit_failure_restarts_admin_with_restored_config(self):
-        self.user_setup();self.add_user();before=(self.config/'config.json').read_bytes()
+        self.configure();before=(self.config/'config.json').read_bytes()
         code=r'''systemctl(){
 if [[ $1 == restart && $2 == sing-box.service ]];then
  python3 - "$CONF" "$BASE/restarts" <<'PY'
@@ -133,31 +130,6 @@ fi; };service_healthy(){ :; };configuration_apply sni node.example'''
         self.assertNotEqual(self.shell(code,ok=False).returncode,0)
         self.assertEqual((self.config/'config.json').read_bytes(),before)
         self.assertEqual((self.base/'restarts').read_text().splitlines(),['node.example','addons.mozilla.org'])
-
-    def test_user_allocation_reserves_ports_of_inactive_managed_services(self):
-        self.user_setup(mode='2');cfg=json.loads((self.config/'config.json').read_text());cfg['inbounds'][0]['listen_port']=25001;(self.config/'config.json').write_text(json.dumps(cfg))
-        for filename,number in [('argo-server.json',25002),('warp-gateway.json',25003)]:
-            (self.base/filename).write_text(json.dumps({'inbounds':[{'listen_port':number}]}))
-        for filename,number in [('subscriptions.json',25004),('warp-client.json',25005)]:
-            (self.base/filename).write_text(json.dumps({'port':number}))
-        (self.base/'haproxy').mkdir();(self.base/'haproxy/state.json').write_text(json.dumps({'owner':'SKYBYTE HAProxy TCP v1','schema':1,'rules':[{'port':25006}]}))
-        script="import runpy,secrets,sys\nvalues=iter(range(5001,5010));secrets.randbelow=lambda _:next(values)\nsys.argv="+repr(['users.py',str(self.base),str(self.config/'config.json'),str(self.base/'state.json'),str(self.bin),'en_US','add','Alice','1','30'])+"\nrunpy.run_path("+repr(str(manager.ROOT/'src/users.py'))+")"
-        subprocess.run([sys.executable,'-c',script],check=True,capture_output=True,text=True)
-        record=self.user_db()['users'][0];self.assertEqual((record['port'],record['api_port']),(25007,25008))
-
-    @unittest.skipUnless(socket.has_ipv6,'IPv6 required')
-    def test_user_listener_family_follows_template_with_advertised_hostname(self):
-        try:
-            with socket.socket(socket.AF_INET6,socket.SOCK_DGRAM) as sock:sock.bind(('::1',0))
-        except OSError:self.skipTest('IPv6 loopback unavailable')
-        self.user_setup(mode='2');cfg=json.loads((self.config/'config.json').read_text());cfg['inbounds'][0]['listen']='::1';(self.config/'config.json').write_text(json.dumps(cfg))
-        state=json.loads((self.base/'state.json').read_text());state.update(ip='node.example',listen='::');(self.base/'state.json').write_text(json.dumps(state))
-        uid=self.add_user();user=json.loads((self.base/'users'/uid/'server.json').read_text());self.assertEqual(user['inbounds'][0]['listen'],'::1')
-
-    def test_admin_port_edit_refuses_inactive_user_controller(self):
-        self.user_setup();self.add_user();record=self.user_db()['users'][0];before=(self.config/'config.json').read_bytes()
-        result=self.shell('systemctl(){ return 1; };configuration_apply ports '+str(record['api_port'])+' 443',ok=False)
-        self.assertNotEqual(result.returncode,0);self.assertEqual((self.config/'config.json').read_bytes(),before)
 
     def test_configuration_generation_does_not_expose_credentials_in_process_arguments(self):
         arguments=[self.config/'config.json',self.base/'state.json','127.0.0.1',self.cert,self.key,
@@ -180,17 +152,12 @@ fi; };service_healthy(){ :; };configuration_apply sni node.example'''
                 self.assertNotEqual(result.returncode,0);self.assertIn('Port reserved by a managed TCP service',result.stderr)
                 self.assertEqual((self.config/'config.json').read_bytes(),before);path.unlink();stage.rmdir()
 
-    def test_adding_protocol_reserves_inactive_account_port_for_the_new_protocol(self):
-        self.user_setup(mode='2');self.add_user();record=self.user_db()['users'][0];stage=self.base/'edit.fixture';stage.mkdir()
-        result=self.shell('configuration_engine '+shlex.quote(str(stage))+' add vless '+str(record['port'])+' node.example',ok=False)
-        self.assertNotEqual(result.returncode,0);self.assertIn('Port overlaps an account',result.stderr)
-        self.assertEqual(list(stage.iterdir()),[])
 
     def test_offline_selection_survives_next_main_menu_action_only_in_session(self):
         directory=self.root/'offline';directory.mkdir()
-        code='''need_root(){ :; };flock(){ :; };startup_info(){ :; };retire_auto_update(){ :; };users_summary(){ :; };
+        code='''need_root(){ :; };flock(){ :; };startup_info(){ :; };retire_auto_update(){ :; };
 installation_available(){ :; };install_protocol(){ printf 'OFFLINE=%s\n' "${SKYBYTE_ASSET_DIR:-missing}"; };unset SKYBYTE_ASSET_DIR;exec 9>"$BASE/test-lock";main'''
-        result=self.shell(code,input='a\n7\n8\n'+str(directory)+'\n0\n1\nOffline Node\nn\nn\nn\ny\n0\nq\n')
+        result=self.shell(code,input='a\n7\n8\n'+str(directory)+'\n0\n1\ne\nOffline Node\nn\nn\nn\ny\n0\nq\n')
         self.assertIn('OFFLINE='+str(directory),result.stdout);self.assertFalse(list(self.base.glob('.session.*')))
 
     def test_acme_certificate_can_be_kept_on_standalone_argo_without_hy2_prompt(self):

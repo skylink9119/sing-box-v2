@@ -8,7 +8,7 @@
 set -Eeuo pipefail
 umask 077
 SCRIPT_PATH="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/$(basename -- "${BASH_SOURCE[0]}")"
-MANAGER_VERSION=3.1.6
+MANAGER_VERSION=3.2.0
 CORE_RECOMMENDED=1.14.4
 BASE=/etc/singbox-v2
 CONF=/etc/sing-box/config.json
@@ -304,12 +304,12 @@ report_output(){
 }
 notice(){ if [[ "$LANGUAGE_CHOICE" == en_US ]]; then cat <<'EOF_EN'
 [LEGAL & PRIVACY NOTICE] Use only for lawful networking education and server administration. You must comply with applicable law and service terms. Updating software or changing firewall/network settings may interrupt service or cause data loss; make backups first. Provided as-is to the extent permitted by law. Third-party components retain their licenses.
-Installation and updates can contact sky9119.cc (Cloudflare HTTPS redirects), github.com, api.github.com and GitHub release CDNs; these services can see your source IP. Installation queries api.ipify.org/api64.ipify.org for your public address. Optional ACME contacts Let's Encrypt and, for DNS validation, Cloudflare; public certificates disclose domain names. HTTPS subscriptions serve personal credential exports only to token holders. Optional streaming probes contact the selected platforms; WARP installation/tests contact Cloudflare. Those services can see the egress IP and request metadata. Reports stay local in /etc/singbox-v2/reports; manage retention yourself. WARP sends selected traffic through Cloudflare. No developer telemetry or intentional upload of node credentials. Weekly automatic updates have been removed. HY2 requires TLS. A no-domain self-signed certificate mode is available, but clients must securely trust the certificate.
+Installation and updates can contact sky9119.cc (Cloudflare HTTPS redirects), github.com, api.github.com and GitHub release CDNs; these services can see your source IP. Installation queries api.ipify.org/api64.ipify.org for your public address. Optional ACME contacts Let's Encrypt and, for DNS validation, Cloudflare; public certificates disclose domain names. HTTPS subscriptions serve main node client exports only to token holders. Optional streaming probes contact the selected platforms; WARP installation/tests contact Cloudflare. Those services can see the egress IP and request metadata. Reports stay local in /etc/singbox-v2/reports; manage retention yourself. WARP sends selected traffic through Cloudflare. No developer telemetry or intentional upload of node credentials. Weekly automatic updates have been removed. HY2 requires TLS. A no-domain self-signed certificate mode is available, but clients must securely trust the certificate.
 Optional Argo connects to Cloudflare, which terminates outer TLS and can inspect WebSocket payloads. Tunnel tokens are stored locally and included in private backups.
 EOF_EN
 else cat <<'EOF'
 【法律与隐私披露】此工具仅供合法网络技术学习和服务器管理；使用者应遵守适用法律和服务条款。更改防火墙、网络参数及更新软件可能导致中断或损失，请提前备份。软件按现状提供，不排除依法不得排除的责任。第三方软件遵循其许可证。
-安装/更新可能连接：sky9119.cc（Cloudflare HTTPS 跳转）、github.com、api.github.com、GitHub 发布文件 CDN，访问服务会暴露请求来源 IP。可选 ACME 会访问 Let's Encrypt，DNS 验证还访问 Cloudflare；公开证书会披露域名。HTTPS订阅仅向持有Token者返回个人客户端凭据。安装时 api.ipify.org/api64.ipify.org 用于识别公网地址；可选流媒体检测访问对应平台，WARP 安装/检测访问 Cloudflare。第三方可能记录出口 IP、查询目标和请求时间。报告保存在本地 /etc/singbox-v2/reports，请自行清理。WARP 将选定流量交由 Cloudflare 转发。无开发者遥测或上传节点密钥；请勿公开包含凭据的配置和导出文件。每周自动更新已移除。HY2 必须有 TLS 证书，无域名用户可生成自签名证书，客户端必须正确配置信任，不能默认跳过证书验证。
+安装/更新可能连接：sky9119.cc（Cloudflare HTTPS 跳转）、github.com、api.github.com、GitHub 发布文件 CDN，访问服务会暴露请求来源 IP。可选 ACME 会访问 Let's Encrypt，DNS 验证还访问 Cloudflare；公开证书会披露域名。HTTPS订阅仅向持有Token者返回主节点客户端凭据。安装时 api.ipify.org/api64.ipify.org 用于识别公网地址；可选流媒体检测访问对应平台，WARP 安装/检测访问 Cloudflare。第三方可能记录出口 IP、查询目标和请求时间。报告保存在本地 /etc/singbox-v2/reports，请自行清理。WARP 将选定流量交由 Cloudflare 转发。无开发者遥测或上传节点密钥；请勿公开包含凭据的配置和导出文件。每周自动更新已移除。HY2 必须有 TLS 证书，无域名用户可生成自签名证书，客户端必须正确配置信任，不能默认跳过证书验证。
 可选 Argo 连接 Cloudflare，外层 TLS 在其边缘终止，可检查 WebSocket 载荷。隧道 Token 保存在本地并包含在私密备份中。
 EOF
 fi
@@ -340,6 +340,34 @@ check_owned(){
   [[ ! -L $owned_path ]] || { err "$(L '托管路径是符号链接，拒绝修改' 'Managed path is a symlink; refusing changes')";return 1; }
  done
 }
+
+# Systemd helpers share an executable. Never replace an unrelated file.
+manager_binary_guard(){
+ upgrade_guard "$SYSTEMD_DIR" || return 1
+ if [[ -L $MANAGER_BIN ]] || { [[ -e $MANAGER_BIN ]] && { [[ ! -f $MANAGER_BIN ]] || ! grep -q '^# SKYBYTE Manager V2.1 community manager;' "$MANAGER_BIN"; }; };then
+  err "$(L '管理脚本归属异常' 'Manager executable ownership mismatch')"
+  return 1
+ fi
+}
+
+install_service_manager(){
+ manager_binary_guard || return 1
+ if [[ $SCRIPT_PATH -ef $MANAGER_BIN ]];then return 0;fi
+ manager_publish "$SCRIPT_PATH" "$MANAGER_BIN"
+}
+# Pre-3.2 systemd units can still depend on the old manager executable.
+upgrade_guard(){
+ local unit=${1:-/etc/systemd/system}/skybyte-users.service
+ [[ -e $unit || -L $unit ]] || return 0
+ if [[ ! -L $unit && -f $unit ]] && command -v systemctl >/dev/null &&
+    [[ $(systemctl is-enabled "${unit##*/}" 2>/dev/null) == disabled ]] &&
+    [[ $(systemctl is-active "${unit##*/}" 2>/dev/null) == inactive ]];then
+  return 0
+ fi
+ err '旧版配额服务仍启用或状态不明。请先用旧版备份，确认可中断旧节点后停用 skybyte-users.service 并关闭自启。已保留原文件。'
+ err 'Legacy quota service enabled or status unknown. Back up with the previous release, then stop and disable skybyte-users.service before upgrading. Existing files preserved.'
+ return 1
+}
 # lib/detect.sh — build-time module; assembled by scripts/build.py.
 startup_probe(){
  # coreutils timeout is standard on supported Ubuntu/Debian systems. If absent,
@@ -362,7 +390,7 @@ startup_service_info(){
  printf '  %s: %s\n' "$label" "$value"
 }
 startup_info(){
- local os kernel arch virtual ipv4 ipv6 addresses services sb=false argo=false nginx=false users=false hp=false cert_info core_output core_version sb_label=sing-box
+ local os kernel arch virtual ipv4 ipv6 addresses services sb=false argo=false nginx=false hp=false cert_info core_output core_version sb_label=sing-box
  # shellcheck disable=SC1090
  os=$( ( . "$OS_RELEASE"; printf '%s' "${PRETTY_NAME:-${ID:-}}" ) 2>/dev/null) || os=''
  os=${os:-$(L '未知' 'Unknown')}
@@ -388,10 +416,16 @@ startup_info(){
  fi
  if [[ -x $BASE/cloudflared ]] || command -v cloudflared >/dev/null; then argo=true; fi
  if command -v nginx >/dev/null; then nginx=true; fi
- services=$(startup_probe systemctl show --no-pager --property=Id,LoadState,ActiveState sing-box.service skybyte-argo-tunnel.service nginx.service skybyte-haproxy.service skybyte-users.service skybyte-sb-xhttp.service) || services=''
+ services=$(startup_probe systemctl show --no-pager --property=Id,LoadState,ActiveState sing-box.service skybyte-argo-tunnel.service nginx.service skybyte-haproxy.service skybyte-sb-xhttp.service) || services=''
  printf '%s\n----------------------------------------------\n' "$YELLOW"
  say "脚本版本：SKYBYTE Manager v$MANAGER_VERSION" "Script version: SKYBYTE Manager v$MANAGER_VERSION"
- say '功能更新：安全加固、低 IO 计量与订阅缓存、IPv6 与异常恢复优化' 'Features: systemd hardening, low-IO metering and subscription caching, IPv6 and recovery fixes'
+ if [[ -f $META ]];then
+  say '已有节点：b → 1 查看链接，b → 8 修改端口，b → 9 调整协议。' 'Existing deployment: b → 1 links, b → 8 ports, b → 9 protocols.'
+ elif [[ -f $BASE/xhttp/state.json ]];then
+  say '已有 XHTTP 节点：b → 11 查看链接和管理服务。' 'Existing XHTTP nodes: b → 11 for links and service controls.'
+ else
+  say '首次安装：选好协议后，按 y 安装，e 编辑，回车取消。' 'First install: choose a protocol, then y to install, e to edit or Enter to cancel.'
+ fi
  say '系统信息：' 'System information:'
  printf '  %s: %s\n' "$(L '操作系统' 'OS')" "$os" "$(L '内核' 'Kernel')" "$kernel" "$(L '处理器架构' 'Architecture')" "$arch" "$(L '虚拟化' 'Virtualization')" "$virtual"
  printf '  IPv4: %s\n  IPv6: %s\n' "${ipv4:-$(L '未检测到' 'Not detected')}" "${ipv6:-$(L '未检测到' 'Not detected')}"
@@ -407,8 +441,6 @@ startup_info(){
  startup_service_info Nginx "$nginx" nginx.service "$services"
  [[ ! -d $BASE/haproxy ]] || hp=true
  startup_service_info 'HAProxy TCP' "$hp" skybyte-haproxy.service "$services"
- [[ ! -f $BASE/users.json ]] || users=true
- startup_service_info "$(L '用户配额服务' 'User quota supervisor')" "$users" skybyte-users.service "$services"
  say 'IP 为本机网卡地址，可能与公网出口不同。' 'IPs are local interface addresses; they may differ from public egress.'
  printf '%s\n' "$RESET"
  if [[ -f $CONF ]] && command -v openssl >/dev/null; then cert_info=$(certificate_info) || cert_info=$(L '证书检查失败' 'Certificate check failed'); [[ -z $cert_info ]] || warn "$cert_info"; fi
@@ -460,7 +492,7 @@ backup() (
  check_owned || return 1
  local path='' file completed=false
  trap 'if [[ $completed != true && -n $path ]];then rm -rf -- "$path";fi' EXIT
- users_guard && warp_guard && acme_guard && online_guard && haproxy_guard || return 1
+ warp_guard && acme_guard && online_guard && haproxy_guard || return 1
  path=$(mktemp -d "$BACKUP/$(date +%Y%m%d-%H%M%S).XXXXXX") || return 1
  printf 'SKYBYTE incomplete backup\n' > "$path/.incomplete" || return 1
  mkdir -m 700 "$path/config" || return 1
@@ -489,13 +521,15 @@ for i in cfg['inbounds']:
 (root/'config'/'config.json').write_text(json.dumps(cfg,indent=2))
 (root/'state.json').write_text(json.dumps(meta,indent=2))
 PY
- if [[ -f $BASE/users.json ]]; then users_engine backup "$path" || return 1; fi
  if [[ -f $BASE/acme-state.json ]];then cp "$BASE/acme-state.json" "$path/acme-state.json" || return 1;fi
  if [[ -d $BASE/acme ]];then cp -aL "$BASE/acme" "$path/acme" || return 1;fi
  if [[ -f $BASE/subscriptions.json ]];then
   python3 - "$BASE/subscriptions.json" "$path" "$BASE" <<'PY_SUB_BACKUP' || return 1
 import json,pathlib,shutil,sys
 s=json.load(open(sys.argv[1]));root=pathlib.Path(sys.argv[2]);base=pathlib.Path(sys.argv[3])
+if 'tokens' in s:
+ del s['tokens']
+ s['node_token']=None
 for field,name in [('cert','subscription-backup.crt'),('key','subscription-backup.key')]:
  shutil.copyfile(s[field],root/name);(root/name).chmod(0o600);s[field]=str(base/name)
 (root/'subscriptions.json').write_text(json.dumps(s,indent=2));(root/'subscriptions.json').chmod(0o600)
@@ -517,7 +551,6 @@ restore() (
  path=$(realpath "$path") || return 1
  [[ $path == "$(realpath "$BACKUP")/"* && -f $path/config/config.json && -f $path/sing-box.bin && -f $path/state.json ]] || { err "$(L '备份路径错误' 'Invalid backup path')"; return 1; }
  configuration_guard && argo_guard && hop_guard || return 1
- users_guard || return 1
  backup_engine preflight "$path" || return 1
  haproxy_engine check_configs "$path" || return 1
  backup_engine summary "$path" || return 1
@@ -525,7 +558,7 @@ restore() (
  snap=$(backup) || return 1
  restore_stage=$(mktemp -d "$BASE/restore.XXXXXX") || return 1
  backup_engine restore_plan "$path" "$restore_stage" || return 1
- for service in skybyte-warp-gateway.service sing-box.service skybyte-argo-node.service skybyte-argo-tunnel.service skybyte-users.service singbox-v2-hop.service;do
+ for service in skybyte-warp-gateway.service sing-box.service skybyte-argo-node.service skybyte-argo-tunnel.service singbox-v2-hop.service;do
   [[ -f $SYSTEMD_DIR/$service ]] || continue
   active=false;enabled=false
   if systemctl is-active --quiet "$service";then active=true;fi
@@ -533,13 +566,11 @@ restore() (
   printf '%s %s %s\n' "$service" "$active" "$enabled" >> "$restore_stage/services"
  done
  restore_started=true
- users_stop || return 1
  backup_engine restore_apply "$restore_stage" || return 1
- "$BIN" check -c "$CONF" && warp_restore_snapshot "$path" && admin_restart && argo_restore_snapshot "$path" && users_restore_snapshot "$path" || return 1
+ "$BIN" check -c "$CONF" && warp_restore_snapshot "$path" && admin_restart && argo_restore_snapshot "$path" || return 1
  # Hopping is host state: avoid restoring metadata claiming rules that are absent.
  hop_disable || return 1
  exports >/dev/null || return 1
- if [[ -f $BASE/users.json ]];then users_engine export_all | while IFS= read -r service;do users_export "$service" >/dev/null || return 1;done || return 1;fi
  auxiliary_restore_snapshot "$path" || return 1
  if [[ -f $path/xhttp.tar.gz ]];then
   warn "$(L '此备份包含独立 XHTTP 存档；请通过 b → 11 → 10 恢复 xhttp.tar.gz，sing-box 恢复不会覆盖当前 XHTTP。' 'This snapshot includes an independent XHTTP archive. Restore xhttp.tar.gz through b → 11 → 10; sing-box restore preserves current XHTTP.')"
@@ -550,11 +581,9 @@ restore() (
 restore_cleanup(){
  local rc=$? failed=false service active enabled
  if [[ ${restore_started:-false} == true && ${restore_done:-false} != true ]];then
-  users_stop || failed=true
   backup_engine restore_rollback "$restore_stage" || failed=true
   warp_restore_snapshot "$snap" || failed=true
   argo_restore_snapshot "$snap" || failed=true
-  users_restore_snapshot "$snap" || failed=true
   if [[ -f $restore_stage/services ]];then
    while read -r service active enabled;do
     if [[ $enabled == true ]];then systemctl enable "$service" || failed=true;else systemctl disable "$service" || failed=true;fi
@@ -562,7 +591,6 @@ restore_cleanup(){
    done < "$restore_stage/services"
   fi
   exports >/dev/null || failed=true
-  if [[ -f $BASE/users.json ]];then users_engine export_all | while IFS= read -r service;do users_export "$service" >/dev/null || return 1;done || failed=true;fi
   if [[ $failed == true ]];then err "$(L "恢复失败，回滚未全部完成；保留事务：$restore_stage；备份：$snap" "Restore failed; rollback incomplete. Transaction retained: $restore_stage; backup: $snap")"
   else err "$(L '恢复失败，已恢复原文件和服务状态' 'Restore failed; original files and service states restored')";fi
  fi
@@ -737,7 +765,6 @@ apply_update() (
  if [[ -f $BASE/warp-gateway.json ]];then core_config_check "$candidate" "$BASE/warp-gateway.json" || return 1;fi
  core_config_check "$candidate" "$CONF" || return 1
  if [[ -f $BASE/argo-server.json ]];then core_config_check "$candidate" "$BASE/argo-server.json" || return 1;fi
- if [[ -f $BASE/users.json ]];then users_guard && users_engine validate "$candidate" || return 1;fi
  say '正在备份当前内核和配置……' 'Backing up the current core and configuration…'
  snap=$(backup) || return 1
  # Keep both sides of the rename on the binary's filesystem.
@@ -751,7 +778,7 @@ apply_update() (
   core_units+=(skybyte-warp-gateway.service)
  fi
  core_units+=(sing-box.service)
- for unit in skybyte-argo-node.service skybyte-argo-tunnel.service skybyte-users.service;do
+ for unit in skybyte-argo-node.service skybyte-argo-tunnel.service;do
   if [[ -f $SYSTEMD_DIR/$unit ]] && systemctl is-active --quiet "$unit";then core_units+=("$unit");fi
  done
  chmod 755 "$candidate" || return 1
@@ -854,7 +881,7 @@ service_manager(){
     3) confirm "$(L '重启 sing-box？' 'Restart sing-box?')" || return 0
        "$BIN" check -c "$CONF" || return 1
        systemctl restart sing-box ;;
-    4) warn "$(L '管理员直连节点将断开连接；Argo 和受限用户请单独管理' 'Admin direct nodes will disconnect; manage Argo and quota users separately')"
+    4) warn "$(L '管理员直连节点将断开连接；Argo请单独管理' 'Admin direct nodes will disconnect; manage Argo separately')"
        confirm "$(L '停止 sing-box？' 'Stop sing-box?')" || return 0
        systemctl stop sing-box ;;
     5) confirm "$(L '设置开机自启？' 'Enable sing-box at boot?')" || return 0
@@ -2680,7 +2707,7 @@ PY_INSTALL_SAN
  "$BIN" check -c "$CONF" || return 1
  setup_service || return 1
  if [[ $ipv6_install != true ]] && command -v ufw >/dev/null && LC_ALL=C ufw status | grep -q '^Status: active'; then if [[ $mode != 2 ]]; then ufw allow "$vp/tcp"; fi; if [[ $mode != 1 ]]; then ufw allow "$hp/udp"; fi; fi
- systemctl daemon-reload && systemctl enable --now sing-box && systemctl restart sing-box || return 1
+ systemctl enable --now sing-box || return 1
  sleep 2; systemctl is-active --quiet sing-box || { err "$(L '服务启动失败，请查看 journalctl -u sing-box' 'Service failed; inspect journalctl -u sing-box')"; return 1; }
  [[ $ipv6_install != true ]] || ipv6_engine ready || return 1
  if [[ $cert_mode == 1 ]]; then echo "$(L '自签名证书：' 'Self-signed certificate: ')$cert"; openssl x509 -in "$cert" -noout -fingerprint -sha256; say '务必将证书安全导入客户端并验证，链接本身不足以建立信任。' 'Securely import and verify certificate on client; URL alone cannot establish trust.'; fi
@@ -2690,6 +2717,7 @@ PY_INSTALL_SAN
  ok "$(L '部署完成；请检查云防火墙' 'Installed; check provider firewall')"
  if [[ $guided == true ]];then
   deployment_apply_selected "$WIZARD_BBR" "$WIZARD_FIREWALL" "$WIZARD_QR" || warn "$(L '节点已安装，部分所选配置未完成，请查看上方结果。' 'Node installed; some selected setup is incomplete. Inspect the results above.')"
+  say '导入客户端：b → 1 查看链接，b → 4 显示二维码。' 'Import into a client: b → 1 for links, b → 4 for QR codes.'
  else automatic_setup || warn "$(L '节点已保留，部分配套配置未完成，可通过 d → 14 重试。' 'Node retained; some optional setup is incomplete. Retry via d → 14.')"
  fi
 )
@@ -2930,39 +2958,61 @@ wizard_protocol(){
 wizard_selected(){
  if [[ $1 == 1 ]];then L '启用' 'Enable';else L '跳过' 'Skip';fi
 }
+# Both guided installers use the same explicit approval and opt-in settings.
+wizard_confirm(){
+ local suffix=${1:-} answer WIZARD_CHOICE
+ WIZARD_NODE_NAME="SKYBYTE$suffix"
+ WIZARD_BBR=0 WIZARD_FIREWALL=0 WIZARD_QR=0
+ while :;do
+  say "节点：$WIZARD_NODE_NAME" "Node: $WIZARD_NODE_NAME"
+  printf 'BBR + FQ: %s  |  UFW: %s  |  %s: %s\n' "$(wizard_selected "$WIZARD_BBR")" "$(wizard_selected "$WIZARD_FIREWALL")" "$(L '离线二维码检查' 'Offline QR check')" "$(wizard_selected "$WIZARD_QR")"
+  say 'y 同意声明并安装  ·  e 修改名称和选项  ·  回车或 0 取消' 'y Accept notice and install  ·  e Edit name and options  ·  Enter or 0 Cancel'
+  prompt_read '> ' answer || return 1
+  case $answer in
+   y|Y) return 0;;
+   e|E)
+    WIZARD_NODE_NAME=$(choose_node_name "$suffix") || return 1
+    wizard_toggle "$(L '启用 BBR + FQ（仅 TCP）？' 'Enable BBR + FQ (TCP only)?')" || return 1
+    WIZARD_BBR=$WIZARD_CHOICE
+    wizard_toggle "$(L '安装并开启 UFW 防火墙？' 'Install and enable UFW?')" || return 1
+    WIZARD_FIREWALL=$WIZARD_CHOICE
+    wizard_toggle "$(L '检查离线二维码功能？' 'Check offline QR support?')" || return 1
+    WIZARD_QR=$WIZARD_CHOICE
+    if [[ $WIZARD_FIREWALL == 1 ]];then detect_ssh_ports || return 2;fi;;
+   0|n|N|'') return 1;;
+   *) err "$(L '请输入 y、e 或 0' 'Enter y, e or 0')";;
+  esac
+ done
+}
 guided_install() (
  installation_available || return 1
  local protocol_label install_kind=guided suffix=''
  if [[ ${2:-} == ipv6 ]];then install_kind='guided-ipv6';suffix=-IPv6;fi
- local WIZARD_PROTOCOL=${1:-} WIZARD_NODE_NAME WIZARD_BBR WIZARD_FIREWALL WIZARD_QR WIZARD_CHOICE
+ local WIZARD_PROTOCOL=${1:-} WIZARD_NODE_NAME WIZARD_BBR WIZARD_FIREWALL WIZARD_QR
  if [[ -z $WIZARD_PROTOCOL ]];then
   if wizard_protocol;then :;else [[ $? == 2 ]] && return 0;return 1;fi
  fi
  [[ $WIZARD_PROTOCOL =~ ^[123]$ ]] || return 1
- WIZARD_NODE_NAME=$(choose_node_name "$suffix") || return 1
- wizard_toggle "$(L '是否开启 BBR + FQ（仅作用于 TCP）？' 'Enable BBR + FQ (TCP only)?')" || return 0;WIZARD_BBR=$WIZARD_CHOICE
- wizard_toggle "$(L '是否安装并开启 UFW 防火墙？' 'Install and enable UFW?')" || return 0;WIZARD_FIREWALL=$WIZARD_CHOICE
- wizard_toggle "$(L '是否检查离线二维码功能？' 'Check offline QR support?')" || return 0;WIZARD_QR=$WIZARD_CHOICE
  case $WIZARD_PROTOCOL in
   1)protocol_label='Reality + Vision';;2)protocol_label=Hysteria2;;3)protocol_label=$(L 'Reality + HY2 双协议' 'Reality + HY2');;
  esac
  notice
  say '========== 自动部署计划 ==========' '========== Guided deployment plan =========='
- say "协议：${protocol_label}；节点：$WIZARD_NODE_NAME" "Protocol: $protocol_label; node: $WIZARD_NODE_NAME"
+ say "协议：$protocol_label" "Protocol: $protocol_label"
  if [[ -n ${SKYBYTE_ASSET_DIR:-} ]];then
   say "内核：离线官方安装包 $CORE_RECOMMENDED" "Core: offline official package $CORE_RECOMMENDED"
  else say '内核：安装时获取官方最新稳定版（不含预发布版）' 'Core: latest official stable release, resolved during installation (no prereleases)';fi
  if [[ $install_kind == guided-ipv6 ]];then
   say 'TCP 端口：443；自动使用首个通过检测的本机原生公网 IPv6，监听 IPv6/双栈。客户端须支持 IPv6。' 'TCP port: 443; use the first validated native public IPv6 with an IPv6/dual-stack listener. Client IPv6 required.'
- else say '端口：所选协议均为 443；公网地址自动识别。' 'Port: 443 for selected protocols; public address detected automatically.';fi
+ else
+  local ports
+  case $WIZARD_PROTOCOL in 1) ports=443/TCP;; 2) ports=443/UDP;; 3) ports=443/TCP+UDP;; esac
+  say "公网地址自动识别。请在云防火墙放行 ${ports}。" "Public address detected automatically. Allow $ports in the provider firewall."
+ fi
  if [[ $WIZARD_PROTOCOL != 2 ]];then say 'Reality 握手网站：addons.mozilla.org（安装前检测）' 'Reality target: addons.mozilla.org (checked before installation)';fi
  if [[ $WIZARD_PROTOCOL != 1 ]];then say 'HY2：自动自签证书，客户端须导入并验证；IPv4 跳跃默认 20000–30000/UDP，冲突时跳过并提示。' 'HY2: self-signed certificate requiring client trust; IPv4 hopping defaults to UDP 20000–30000, with conflicts reported.';fi
- say "BBR + FQ：$(wizard_selected "$WIZARD_BBR")" "BBR + FQ: $(wizard_selected "$WIZARD_BBR")"
- say "UFW：$(wizard_selected "$WIZARD_FIREWALL")" "UFW: $(wizard_selected "$WIZARD_FIREWALL")"
- say "离线二维码检查：$(wizard_selected "$WIZARD_QR")" "Offline QR check: $(wizard_selected "$WIZARD_QR")"
- if [[ $WIZARD_FIREWALL == 1 ]];then detect_ssh_ports || return 1;fi
- say '需要修改端口、连接地址、证书或握手网站，请取消后选 a → 6 自定义安装。' 'For custom ports, address, certificates or Reality target, cancel and choose a → 6.'
- confirm "$(L '同意声明并按以上计划开始自动安装？' 'Accept the notice and install using this plan?')" || return 0
+ say '自定义端口、地址、证书或握手网站：a → 6。' 'Custom ports, addresses, certificates or handshake target: a → 6.'
+ if wizard_confirm "$suffix";then :;else [[ $? == 1 ]] && return 0;return 1;fi
  install_protocol "$WIZARD_PROTOCOL" "$install_kind"
 )
 manual_install(){
@@ -3082,7 +3132,6 @@ hop(){
  fi
  if ! valid_port "$start" || ! valid_port "$end" || ! ((10#$start>=1024 && 10#$start<=10#$end && 10#$end-10#$start<=20000)); then err "$(L '范围非法，最多20001个端口' 'Invalid range, maximum 20001 ports')"; return 1; fi
  start=$((10#$start));end=$((10#$end));target=$(protocol_port hysteria2) || return 1
- if [[ -f $BASE/users.json ]]; then users_guard && users_engine hop_check "$start" "$end" || return 1; fi
  if [[ ${2:-} != --automatic ]];then
   confirm "$(L "将 UDP $start-$end 转发到 HY2 监听端口 ${target}？" "Forward UDP $start-$end to HY2 listener $target?")" || return 0
  fi
@@ -3158,793 +3207,6 @@ PY_HOP_ON
  exports || return 1
  say '客户端 JSON/YAML 已加入跳跃范围；小火箭请在客户端配置跳跃范围。云安全组也必须放行此范围。' 'JSON/YAML includes hopping ranges; configure hopping manually in Shadowrocket. Allow the provider UDP range too.'
 }
-users_engine(){
- local -a users_python=(python3)
- if [[ ${1:-} == watch ]]; then users_python=(exec python3); fi
- "${users_python[@]}" - "$BASE" "$CONF" "$META" "$BIN" "${LANGUAGE_CHOICE:-zh_CN}" "$@" <<'PY_USERS'
-import concurrent.futures,contextlib,copy,decimal,fcntl,json,os,pathlib,secrets,shutil,signal,socket,subprocess,sys,tempfile,time,unicodedata,urllib.request,urllib.error,uuid
-base,conf,meta,binary,lang,action,*args=sys.argv[1:]
-base=pathlib.Path(base);db=base/'users.json';root=base/'users';english=lang=='en_US'
-def tr(zh,en):return en if english else zh
-def error(zh,en):raise ValueError(tr(zh,en))
-def require(condition):
- if not condition:error('用户数据或参数无效','Invalid user data or arguments')
-def atomic(path,data):
- path=pathlib.Path(path)
- if path.is_symlink():error('拒绝修改符号链接','Refusing symlink')
- fd,tmp=tempfile.mkstemp(dir=path.parent)
- try:
-  with os.fdopen(fd,'w') as f:json.dump(data,f,ensure_ascii=False,indent=2);f.flush();os.fsync(f.fileno())
-  os.chmod(tmp,0o600);os.replace(tmp,path)
- finally:
-  if os.path.exists(tmp):os.unlink(tmp)
-@contextlib.contextmanager
-def lock():
- if (base/'users.lock').is_symlink():error('锁文件异常','Invalid lock file')
- with open(base/'users.lock','a') as f:fcntl.flock(f,fcntl.LOCK_EX);yield
-
-def read(check_files=True):
- if db.is_symlink() or root.is_symlink():error('用户目录或文件异常','Invalid user directory/file')
- d=json.loads(db.read_text());require(d['owner']=='SKYBYTE user quotas v1' and d['schema']==1)
- require(type(d['limit'])==int and 1<=d['limit']<=100 and isinstance(d['users'],list))
- identifiers=set();ports=set()
- for u in d['users']:
-  require(isinstance(u['id'],str) and len(u['id'])==16 and all(c in '0123456789abcdef' for c in u['id']))
-  require(u['id'] not in identifiers);identifiers.add(u['id']);p=userdir(u['id']) if check_files else root/u['id']
-  for field in ['upload','download','quota_bytes','expires_at']:
-   require(type(u[field])==int and u[field]>=0)
-  for field in ['port','api_port']:
-   require(type(u[field])==int and 1024<=u[field]<=65535 and u[field] not in ports);ports.add(u[field])
-  for filename in GENERATED:
-   if check_files and (p/filename).is_symlink():error('用户文件是符号链接','User file is a symlink')
- return d
-
-def userdir(uid):
- require(len(uid)==16 and all(c in '0123456789abcdef' for c in uid))
- p=root/uid
- if p.is_symlink():error('用户目录异常','Invalid user directory')
- return p
-
-def name(value):
- value=value.strip()
- if not value or len(value)>64 or any(unicodedata.category(c).startswith('C') for c in value):error('名称须为1至64字符，不能含控制字符','Name requires 1-64 characters without control characters')
- return value
-
-def quota(value):
- q=decimal.Decimal(value)
- if not q.is_finite() or not decimal.Decimal('0.000001')<=q<=1000000:error('流量额度非法','Invalid quota')
- return int(q*1024**3)
-
-def days(value):
- if not value.isdecimal() or not 1<=int(value)<=36500:error('有效天数须为1至36500','Validity must be 1-36500 days')
- return int(value)*86400
-
-def eligible(u,now=None):return not u.get('deleted') and u['enabled'] and not u.get('metering_blocked') and u['expires_at']>(time.time() if now is None else now) and u['upload']+u['download']<u['quota_bytes']
-
-def status(u):
- if u.get('deleted'):return tr('已删除','Deleted')
- if not u['enabled']:return tr('已禁用','Disabled')
- if u.get('metering_blocked'):return tr('计量异常，已停用','Metering failed; stopped')
- if u['expires_at']<=time.time():return tr('已到期','Expired')
- if u['upload']+u['download']>=u['quota_bytes']:return tr('流量用尽','Quota exceeded')
- return tr('可用','Eligible')
-
-REASONS={
- 'api_auth':('控制接口认证失败，请检查本地 API 配置','Controller authentication failed; check local API config'),
- 'api_unreachable':('控制接口超时或未监听，请检查进程与端口冲突','Controller timed out or unavailable; check process and port conflicts'),
- 'api_response':('控制接口返回无效数据','Invalid controller response'),
- 'counter':('流量计数异常，已停止账户','Invalid traffic counters; account stopped'),
- 'core_exit':('节点进程退出，请在本机检查 core.log','Core exited; inspect core.log locally'),
- 'final_sample':('停止前采样失败','Final sample failed'),
- 'files':('用户文件异常，已隔离停用；请核查本地文件归属','Unsafe user files; isolated and stopped; inspect local ownership'),
- 'core_start':('用户实例启动失败，请检查配置和资源','User core could not start; inspect configuration and resources')}
-def failure_reason(exc):
- if isinstance(exc,urllib.error.HTTPError):return 'api_auth' if exc.code in (401,403) else 'api_response'
- if isinstance(exc,(urllib.error.URLError,TimeoutError,OSError)):return 'api_unreachable'
- return 'api_response'
-def block(u,reason,code=None):
- u['metering_blocked']=True;u['failure_reason']=reason;u['failure_at']=int(time.time())
- if code is not None:u['exit_code']=code
-
-def expiry(u):return time.strftime('%Y-%m-%d %H:%M UTC',time.gmtime(u['expires_at']))
-
-def available_port(used,api=False,listeners=None):
- for _ in range(300):
-  n=20000+secrets.randbelow(40000)
-  if n in used:continue
-  with contextlib.ExitStack() as stack:
-   try:
-    bindings=[('127.0.0.1',socket.SOCK_STREAM)] if api else listeners or [('0.0.0.0',socket.SOCK_STREAM),('0.0.0.0',socket.SOCK_DGRAM)]
-    for address,kind in dict.fromkeys(bindings):
-     family=socket.AF_INET6 if ':' in address else socket.AF_INET
-     s=stack.enter_context(socket.socket(family,kind))
-     if family==socket.AF_INET6:s.setsockopt(socket.IPPROTO_IPV6,socket.IPV6_V6ONLY,0)
-     s.bind((address,n))
-   except OSError:continue
-  used.add(n);return n
- error('找不到可用端口','No free port available')
-
-def config_check(path,exe=None):
- r=subprocess.run([exe or binary,'check','-c',str(path)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=30)
- if r.returncode:error('sing-box 配置检查失败（需支持 Clash API）','sing-box config check failed (Clash API required)')
-
-GENERATED={'server.json','state.json','certificate.crt','private.key','nodes.txt','subscription-base64.txt','v2rayn-nodes.txt','v2rayn-subscription.txt','shadowrocket-nodes.txt','shadowrocket-subscription.txt','shadowrocket-native-nodes.txt','shadowrocket-native-subscription.txt','sing-box-client.json','sing-box-client-ipv6.json','clash-verge.yaml','outbounds.json','mihomo-proxies.yaml','subscription-notes.txt','hy2-client-ca.pem','hy2-client-ca.cer','hy2-client-ca.mobileconfig','export.lock','core.log'}
-def cleanup():
- for u in read()['users']:
-  p=userdir(u['id'])
-  if not p.exists():continue
-  for f in GENERATED:
-   target=p/f
-   if target.is_symlink():error('用户文件归属异常','User file ownership mismatch')
-   if target.is_file():target.unlink()
-  if not list(p.iterdir()):p.rmdir()
- if root.exists() and not list(root.iterdir()):root.rmdir()
- db.unlink()
-
-"""Shared managed listener registry; included at build time, no VPS imports."""
-def integrated_xhttp_ports(base):
-    from pathlib import Path
-    import json
-    root=Path(base)/'xhttp';state=root/'state.json';marker=root/'.owner'
-    if not root.exists() and not root.is_symlink():return set()
-    if any(p.is_symlink() for p in (root,state,marker)):raise ValueError('Unsafe XHTTP state')
-    if not marker.is_file() or marker.read_text()!='SKYBYTE-SB-XHTTP/1\n':raise ValueError('Unknown XHTTP owner')
-    if not state.exists():return set()
-    if state.stat().st_size>4*1024*1024:raise ValueError('XHTTP state too large')
-    data=json.loads(state.read_text())
-    if data.get('schema')!=1 or not isinstance(data.get('nodes'),dict):raise ValueError('Invalid XHTTP state')
-    ports=set()
-    for kind,node in data['nodes'].items():
-        p=node['port']
-        if kind not in ('xhttp-reality','xhttp-tls') or type(p)!=int or not 1<=p<=65535:raise ValueError('Invalid XHTTP port')
-        ports.add(p)
-    return ports
-
-
-def managed_reserved_ports(base, conf, *, include_users=True, include_haproxy=True, include_xhttp=True, include_udp=False):
-    """Collect reserved (proto, port) or TCP port integers across managed services."""
-    from pathlib import Path
-    import json, re
-    base = Path(base)
-    if base.is_symlink():
-        raise ValueError('Unsafe managed base')
-    def load(path):
-        if path.is_symlink() or path.parent.is_symlink() or not path.is_file() or path.stat().st_size > 4 * 1024 * 1024:
-            raise ValueError('Unsafe managed node config')
-        return json.loads(path.read_text())
-    def valid_port(value):
-        if type(value) is not int or not 1 <= value <= 65535:
-            raise ValueError('Invalid managed port')
-        return value
-    reserved = set()
-    def add(proto, number):
-        number = valid_port(number)
-        if include_udp:
-            reserved.add((proto, number))
-        elif proto == 'tcp':
-            reserved.add(number)
-    if include_xhttp:
-        for number in integrated_xhttp_ports(base):
-            add('tcp', number)
-    configs = [Path(conf), base / 'argo-server.json', base / 'warp-gateway.json']
-    if include_users:
-        users = base / 'users'
-        if users.is_symlink():
-            raise ValueError('Unsafe managed users directory')
-        if users.exists():
-            configs += list(users.glob('*/server.json'))
-    for path in configs:
-        if not path.exists() and not path.is_symlink():
-            continue
-        cfg = load(path)
-        for node in cfg.get('inbounds', []):
-            if node.get('listen_port') is not None:
-                add('udp' if node.get('type') == 'hysteria2' else 'tcp', node['listen_port'])
-        controller = cfg.get('experimental', {}).get('clash_api', {}).get('external_controller', '')
-        if controller:
-            match = re.search(r':([0-9]{1,5})$', controller)
-            if not match:
-                raise ValueError('Invalid controller address')
-            add('tcp', int(match[1]))
-    for name in ('subscriptions.json', 'warp-client.json'):
-        path = base / name
-        if path.exists() or path.is_symlink():
-            add('tcp', load(path)['port'])
-    if include_haproxy:
-        path = base / 'haproxy/state.json'
-        if path.exists() or path.is_symlink():
-            state = load(path)
-            if state.get('owner') != 'SKYBYTE HAProxy TCP v1' or state.get('schema') != 1:
-                raise ValueError('Invalid HAProxy state')
-            for rule in state['rules']:
-                add('tcp', rule['port'])
-    return reserved
-
-class NoControllerRedirect(urllib.request.HTTPRedirectHandler):
- def redirect_request(self,*args,**kwargs):return None
-
-_api_local=__import__('threading').local()
-def api(u):
- if not hasattr(_api_local,'opener'):_api_local.opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoControllerRedirect())
- request=urllib.request.Request('http://127.0.0.1:'+str(u['api_port'])+'/connections',headers={'Authorization':'Bearer '+u['api_secret']})
- # Ignore proxy environment; credentials go only to the loopback controller.
- with _api_local.opener.open(request,timeout=.8) as response:
-  payload=response.read(2*1024*1024+1)
-  require(len(payload)<=2*1024*1024)
-  d=json.loads(payload)
- up,down=d['uploadTotal'],d['downloadTotal']
- require(type(up)==int and type(down)==int and up>=0 and down>=0)
- return up,down
-
-def account_sample(u,generation,up,down):
- if u.get('generation')!=generation:
-  u['observed_up']=u['observed_down']=0;u['generation']=generation
- # Totals cannot go backwards during the same supervised process.
- require(up>=u.get('observed_up',0) and down>=u.get('observed_down',0))
- u['upload']+=up-u.get('observed_up',0);u['download']+=down-u.get('observed_down',0)
- u['observed_up']=up;u['observed_down']=down;u['sampled_at']=time.time();u['observed_monotonic']=time.monotonic()
-
-def restore_reserved_ports():
- return managed_reserved_ports(base,conf,include_users=False,include_haproxy=True,include_xhttp=True,include_udp=True)
-
-def user_files_safe(u):
- try:
-  p=userdir(u['id'])
-  return p.is_dir() and all(not (p/name).is_symlink() for name in GENERATED) and (p/'server.json').is_file()
- except (ValueError,OSError):return False
-
-def watch():
- stopping=False;children={}
- if (base/'users-worker.lock').is_symlink():error('工作锁异常','Invalid worker lock')
- worker=open(base/'users-worker.lock','a');fcntl.flock(worker,fcntl.LOCK_EX|fcntl.LOCK_NB)
- def shutdown(*_):
-  nonlocal stopping
-  stopping=True
- signal.signal(signal.SIGTERM,shutdown);signal.signal(signal.SIGINT,shutdown)
- def stop(uid,record=None):
-  child=children.pop(uid,None)
-  if not child:return
-  if record is not None and not record.get('metering_blocked') and child['proc'].poll() is None:
-   try:account_sample(record,child['generation'],*api(record))
-   except Exception:block(record,'final_sample')
-  proc=child['proc'];proc.terminate()
-  try:proc.wait(timeout=3)
-  except subprocess.TimeoutExpired:proc.kill();proc.wait(timeout=3)
-  child['log'].close()
- def durable_state(data):
-  return {k:([{uk:uv for uk,uv in u.items() if uk not in ('sampled_at','observed_monotonic')} for u in v] if k=='users' else v) for k,v in data.items()}
- last_flush=-30.0
- try:
-  with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
-   while not stopping:
-    with lock():d=read(check_files=False)
-    records={u['id']:u for u in d['users']}
-    samples={};sample_started=time.monotonic()
-    futures={uid:pool.submit(api,records[uid]) for uid in children if uid in records and children[uid]['proc'].poll() is None}
-    for uid,f in futures.items():
-     try:samples[uid]=f.result(timeout=2)
-     except Exception as exc:samples[uid]=failure_reason(exc)
-    with lock():
-     d=read(check_files=False);before=copy.deepcopy(d);records={u['id']:u for u in d['users']}
-     for uid,child in list(children.items()):
-      u=records.get(uid)
-      if u is not None and not user_files_safe(u):
-       block(u,'files');stop(uid);u['running']=False;continue
-      try:
-       if child['log'].tell()>1048576:child['log'].seek(0);child['log'].truncate(0)
-      except OSError:
-       if u is not None:block(u,'files');u['running']=False
-       stop(uid);continue
-      if u is None:stop(uid);continue
-      value=samples.get(uid)
-      if child['proc'].poll() is not None:
-       block(u,'core_exit',child['proc'].returncode);stop(uid);u['running']=False
-      elif isinstance(value,tuple):
-       try:
-        # An explicit live reset may have sampled newer totals while this poll was in flight.
-        if u.get('generation')!=child['generation'] or u.get('observed_monotonic',0)<=sample_started:account_sample(u,child['generation'],*value)
-        child['ready']=True
-       except Exception:block(u,'counter')
-      elif child['ready'] or time.monotonic()-child['start']>5:block(u,value if isinstance(value,str) else 'api_unreachable')
-      if not eligible(u) or not d.get('supervisor_enabled',True):stop(uid,u);u['running']=False
-     for u in d['users']:
-      uid=u['id']
-      if uid in children: u['running']=children[uid]['ready'];continue
-      if not eligible(u) or not d.get('supervisor_enabled',True):u['running']=False;continue
-      if not user_files_safe(u):block(u,'files');u['running']=False;continue
-      p=userdir(uid);logpath=p/'core.log';log=None
-      try:
-       fd=os.open(logpath,os.O_WRONLY|os.O_CREAT|os.O_TRUNC|os.O_NOFOLLOW,0o600)
-       log=os.fdopen(fd,'w');os.chmod(logpath,0o600)
-       proc=subprocess.Popen([binary,'run','-c',str(p/'server.json')],stdout=log,stderr=log)
-      except (OSError,ValueError):
-       if log is not None:log.close()
-       block(u,'core_start');u['running']=False;continue
-      children[uid]={'proc':proc,'log':log,'start':time.monotonic(),'ready':False,'generation':secrets.token_hex(16)}
-      u['running']=False;u['pid']=proc.pid
-     now_mono=time.monotonic()
-     if durable_state(d)!=durable_state(before) or (d!=before and now_mono-last_flush>=30):
-      atomic(db,d);last_flush=now_mono
-    for _ in range(10):
-     if stopping:break
-     time.sleep(.1)
- finally:
-  try:
-   with lock():
-    d=read(check_files=False)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as final_pool:
-     list(final_pool.map(lambda u: stop(u['id'],u),d['users']))
-    for u in d['users']:u['running']=False
-    atomic(db,d)
-  finally:
-   # Corrupt/missing ledgers must never leave unmetered child cores running.
-   with concurrent.futures.ThreadPoolExecutor(max_workers=16) as cleanup_pool:
-    list(cleanup_pool.map(stop,list(children)))
-   worker.close()
-
-if action=='watch':watch();sys.exit(0)
-if action=='summary':
- # The supervisor atomically replaces the ledger. This menu-only snapshot can
- # read either complete generation without waiting on quota work or core stops.
- d=read(check_files=False)
- count=sum(not u.get('deleted') for u in d['users'])
- running=sum(bool(u.get('running')) and eligible(u) for u in d['users'])
- print(tr('账户：','Accounts: ')+f"{count}/{d['limit']}"+tr('；就绪：','; ready: ')+str(running))
- sys.exit(0)
-with lock():
- if action=='init':
-  limit=int(args[0]);require(1<=limit<=100)
-  if db.exists() or root.exists():error('已有用户文件，拒绝覆盖','User files already exist; refusing overwrite')
-  root.mkdir(mode=0o700);atomic(db,{'owner':'SKYBYTE user quotas v1','schema':1,'limit':limit,'supervisor_enabled':True,'users':[]});sys.exit(0)
- d=read(check_files=action not in ('list','diagnose'))
- if action=='guard':
-  pass
- elif action=='add':
-  n,q,valid=name(args[0]),quota(args[1]),days(args[2])
-  if len([u for u in d['users'] if not u.get('deleted')])>=d['limit']:error('用户数量已达上限','User limit reached')
-  if any(u['name']==n and not u.get('deleted') for u in d['users']):error('用户名已存在','User name already exists')
-  template=json.load(open(conf));metadata=json.load(open(meta));supported={'vless','hysteria2'}
-  require(not template.get('services') and not template.get('endpoints') and len(template['inbounds'])<=2 and len({i['type'] for i in template['inbounds']})==len(template['inbounds']))
-  warp_path=base/'warp-state.json';warp=None;warp_before=None
-  if warp_path.exists():
-   if warp_path.is_symlink():error('WARP 数据异常','Invalid WARP state')
-   warp=json.loads(warp_path.read_text());warp_before=copy.deepcopy(warp);require(warp.get('owner')=='SKYBYTE WARP routing v1' and warp.get('schema')==1)
-   require({k:template.get(k) for k in ('route','outbounds')}==warp['configs'][conf]['applied'])
-  if not template['inbounds'] or any(i['type'] not in supported for i in template['inbounds']) or (warp is None and any(o['type']!='direct' for o in template['outbounds'])):error('用户功能只支持托管的 Reality/HY2 配置','User quotas support managed Reality/HY2 configs only')
-  uid=secrets.token_hex(8);p=userdir(uid);p.mkdir(mode=0o700)
-  try:
-   used={u[k] for u in d['users'] for k in ['port','api_port']}
-   # Reserve configured ports even while their services are stopped.
-   for path in (pathlib.Path(conf),base/'argo-server.json',base/'warp-gateway.json'):
-    if path.exists() or path.is_symlink():
-     require(not path.is_symlink() and not path.parent.is_symlink() and path.stat().st_size<=4*1024**2)
-     cfg=json.loads(path.read_text())
-     for i in cfg.get('inbounds',[]):
-      require(type(i['listen_port']) is int and 1<=i['listen_port']<=65535);used.add(i['listen_port'])
-     controller=cfg.get('experimental',{}).get('clash_api',{}).get('external_controller')
-     if controller:used.add(int(controller.rsplit(':',1)[1]))
-   for path in (base/'subscriptions.json',base/'warp-client.json'):
-    if path.exists() or path.is_symlink():
-     require(not path.is_symlink() and path.stat().st_size<=131072)
-     number=json.loads(path.read_text())['port'];require(type(number) is int and 1<=number<=65535);used.add(number)
-   used.update(integrated_xhttp_ports(base))
-   relay_file=base/'haproxy/state.json'
-   if relay_file.exists() or relay_file.is_symlink():
-    require(not relay_file.is_symlink() and not relay_file.parent.is_symlink() and relay_file.stat().st_size<=131072)
-    relay=json.loads(relay_file.read_text());require(relay.get('owner')=='SKYBYTE HAProxy TCP v1' and relay.get('schema')==1)
-    require(isinstance(relay.get('rules'),list) and len(relay['rules'])<=16)
-    for rule in relay['rules']:
-     require(type(rule.get('port'))==int and 1<=rule['port']<=65535);used.add(rule['port'])
-   if metadata.get('hop'):used.update(range(int(metadata['hop_start']),int(metadata['hop_end'])+1))
-   listeners=[(i['listen'],socket.SOCK_STREAM if i['type']=='vless' else socket.SOCK_DGRAM) for i in template['inbounds']]
-   port=available_port(used,listeners=listeners);controller=available_port(used,True)
-   identity=str(uuid.uuid4());password=secrets.token_urlsafe(32);token=secrets.token_urlsafe(32)
-   template['log']={'level':'warn','timestamp':True}
-   template.pop('experimental',None)
-   template['experimental']={'clash_api':{'external_controller':'127.0.0.1:'+str(controller),'secret':token}}
-   for inbound in template['inbounds']:
-    inbound['listen_port']=port
-    if inbound['type']=='vless':
-     if not inbound.get('tls',{}).get('reality',{}).get('enabled'):error('只支持 Reality VLESS','Only Reality VLESS is supported')
-     inbound['users']=[{'name':uid,'uuid':identity,'flow':'xtls-rprx-vision'}]
-    else:
-     inbound['users']=[{'name':uid,'password':password}]
-     for field,filename in [('certificate_path','certificate.crt'),('key_path','private.key')]:
-      shutil.copyfile(inbound['tls'][field],p/filename);os.chmod(p/filename,0o600);inbound['tls'][field]=str(p/filename)
-     metadata['cert_path']=str(p/'certificate.crt')
-   metadata.pop('export_ports',None)
-   metadata.update(node_name=n,uuid=identity,hy2_password=password,hop=False,managed_certificates=[str(p/'certificate.crt'),str(p/'private.key')] if (p/'certificate.crt').exists() else [])
-   atomic(p/'server.json',template);atomic(p/'state.json',metadata);config_check(p/'server.json')
-   u={'id':uid,'name':n,'quota_bytes':q,'upload':0,'download':0,'expires_at':int(time.time())+valid,'enabled':True,'port':port,'api_port':controller,'api_secret':token,'running':False,'metering_blocked':False}
-   if warp is not None:
-    warp['configs'][str(p/'server.json')]=copy.deepcopy(warp['configs'][conf]);atomic(warp_path,warp)
-   d['users'].append(u);atomic(db,d);print(uid)
-  except Exception:
-   if warp_before is not None:atomic(warp_path,warp_before)
-   for child in p.iterdir():child.unlink()
-   p.rmdir();raise
- elif action=='service':
-  require(args[0] in ('on','off'));d['supervisor_enabled']=args[0]=='on';atomic(db,d)
- elif action=='ledger':
-  atomic(pathlib.Path(args[0])/'users.json',d)
- elif action=='limit':
-  n=int(args[0]);require(1<=n<=100 and n>=len([u for u in d['users'] if not u.get('deleted')]));d['limit']=n;atomic(db,d)
- elif action in ('enable','disable','delete','reset','set','quota','validity','export'):
-  u=next((u for u in d['users'] if u['id']==args[0] and not u.get('deleted')),None)
-  if u is None:error('用户不存在','User not found')
-  if action=='export':
-   if not eligible(u):error('用户不可用，拒绝导出','User unavailable; refusing export')
-   p=userdir(u['id']);m=json.loads((p/'state.json').read_text());m['node_name']=u['name'];atomic(p/'state.json',m);print(p)
-  else:
-   if action=='enable':
-    p=userdir(u['id']);config_check(p/'server.json')
-    controller=json.loads((p/'server.json').read_text()).get('experimental',{}).get('clash_api',{})
-    require(controller.get('external_controller')=='127.0.0.1:'+str(u['api_port']) and controller.get('secret')==u['api_secret'])
-    u['enabled']=True;u['metering_blocked']=False
-    for k in ('failure_reason','failure_at','exit_code'):u.pop(k,None)
-   elif action=='disable':u['enabled']=False
-   elif action=='delete':u['deleted']=True;u['enabled']=False
-   elif action=='reset':
-    if u.get('running'):
-     try:account_sample(u,u['generation'],*api(u))
-     except Exception:raise SystemExit(tr('无法安全读取运行中账户用量，未清零；请先修复控制接口或停用账户后重试','Cannot safely sample the running account; usage retained. Repair the controller or disable the account before retrying.')) from None
-    u['upload']=u['download']=0
-   elif action=='set':u['quota_bytes']=quota(args[1]);u['expires_at']=int(time.time())+days(args[2])
-   elif action=='quota':u['quota_bytes']=quota(args[1])
-   elif action=='validity':u['expires_at']=int(time.time())+days(args[1])
-   atomic(db,d)
-   if action in ('set','quota','validity'):print(tr('修改后到期时间：','Resulting expiry: ')+expiry(u))
- elif action=='list':
-  color=sys.stdout.isatty() and not os.environ.get('NO_COLOR')
-  if color:print('\033[1;33m',end='')
-  print(tr('账户上限：','Account limit: ')+str(d['limit']))
-  print(tr('ID | 名称 | 上传/下载 GiB | 已用/额度 GiB | 到期 | 状态 | 端口','ID | Name | Upload/download GiB | Used/quota GiB | Expiry | Status | Port'))
-  for u in d['users']:
-   if u.get('deleted'):continue
-   expires=expiry(u)
-   print('{} | {} | {:.3f}/{:.3f} GiB | {:.3f}/{:.3f} GiB | {} | {} | {}:{}'.format(u['id'],u['name'],u['upload']/1024**3,u['download']/1024**3,(u['upload']+u['download'])/1024**3,u['quota_bytes']/1024**3,expires,status(u),tr('端口','Port'),u['port']))
-   if u.get('failure_reason'):print('  '+tr(*REASONS.get(u['failure_reason'],('原因未知，请诊断','Unknown reason; run diagnostics'))))
-   if eligible(u) and not u.get('running'):print('  '+tr('计量服务尚未就绪；请检查用户服务状态','Metering service not ready; inspect user service status'))
-  if color:print('\033[0m',end='')
- elif action=='diagnose':
-  for u in d['users']:
-   if u.get('deleted') or (args and args[0] and args[0]!=u['id']):continue
-   print(u['id']+' | '+u['name']+' | '+status(u))
-   if u.get('failure_reason'):
-    print(tr(*REASONS.get(u['failure_reason'],('原因未知','Unknown reason'))))
-    print(tr('异常发生时间 UTC：','Failure time UTC: ')+time.strftime('%Y-%m-%d %H:%M UTC',time.gmtime(u.get('failure_at',0))))
-    if 'exit_code' in u:print(tr('进程退出码：','Core exit code: ')+str(u['exit_code']))
-   try:
-    config_check(userdir(u['id'])/'server.json');print(tr('配置检查：通过','Config check: passed'))
-   except Exception:print(tr('配置检查：失败','Config check: failed'))
-   if u.get('running'):
-    try:api(u);print(tr('控制接口：正常','Controller: healthy'))
-    except Exception as exc:print(tr(*REASONS[failure_reason(exc)]))
-   print(tr('本地日志：','Local log: ')+str(userdir(u['id'])/'core.log'))
- elif action=='export_all':
-  print('\n'.join(u['id'] for u in d['users'] if eligible(u)))
- elif action=='certificates':
-  template=json.load(open(conf));tls=next((i['tls'] for i in template['inbounds'] if i['type']=='hysteria2'),None)
-  if tls is None:error('未安装 HY2','HY2 not installed')
-  files=[(tls[k],n) for k,n in [('certificate_path','certificate.crt'),('key_path','private.key')]]
-  payloads=[(pathlib.Path(src).read_bytes(),n) for src,n in files]
-  for u in d['users']:
-   if u.get('deleted'):continue
-   p=userdir(u['id']);cfg=json.loads((p/'server.json').read_text())
-   inbound=next((i for i in cfg['inbounds'] if i['type']=='hysteria2'),None)
-   if inbound is None:continue
-   require(inbound['tls']['certificate_path']==str(p/'certificate.crt') and inbound['tls']['key_path']==str(p/'private.key') and inbound['tls']['server_name']==tls['server_name'])
-   for data,n in payloads:
-    fd,tmp=tempfile.mkstemp(dir=p)
-    try:
-     with os.fdopen(fd,'wb') as f:f.write(data);f.flush();os.fsync(f.fileno())
-     os.chmod(tmp,0o600);os.replace(tmp,p/n)
-    finally:
-     if os.path.exists(tmp):os.unlink(tmp)
- elif action=='firewall_rules':
-  rules=set()
-  for u in d['users']:
-   if u.get('deleted') or (args and args[0] and args[0]!=u['id']):continue
-   c=json.loads((userdir(u['id'])/'server.json').read_text())
-   for i in c['inbounds']:
-    require(i['type'] in ('vless','hysteria2') and type(i['listen_port'])==int and 1024<=i['listen_port']<=65535)
-    rules.add(str(i['listen_port'])+('/tcp' if i['type']=='vless' else '/udp'))
-  print('\n'.join(sorted(rules)))
- elif action=='hop_check':
-  start,end=map(int,args);require(1024<=start<=end<=65535)
-  for u in d['users']:
-   if u.get('deleted'):continue
-   for i in json.loads((userdir(u['id'])/'server.json').read_text())['inbounds']:
-    if i['type']=='hysteria2' and start<=i['listen_port']<=end:error('跳跃范围覆盖用户 HY2 端口，请使用其他范围','Hopping range overlaps a user HY2 port; choose another range')
- elif action=='validate':
-  for u in d['users']:
-   if not u.get('deleted'):config_check(userdir(u['id'])/'server.json',args[0])
- elif action=='backup':
-  target=pathlib.Path(args[0]);atomic(target/'users.json',d)
-  destination=target/'users';destination.mkdir(mode=0o700)
-  for u in d['users']:
-   src=userdir(u['id']);dest=destination/u['id']
-   if not src.exists():continue
-   dest.mkdir(mode=0o700)
-   for filename in GENERATED:
-    f=src/filename
-    if f.is_symlink():error('用户文件是符号链接','User file is a symlink')
-    if f.is_file():shutil.copyfile(f,dest/filename);os.chmod(dest/filename,0o600)
- elif action=='restore':
-  source=pathlib.Path(args[0]);new=json.loads((source/'users.json').read_text())
-  require(new['owner']==d['owner'] and new['schema']==1)
-  require(type(new['limit'])==int and 1<=new['limit']<=100 and isinstance(new['users'],list))
-  ids=set();ports=set()
-  for u in new['users']:
-   require(u['id'] not in ids);ids.add(u['id']);userdir(u['id'])
-   for k in ['upload','download','quota_bytes','expires_at']:require(type(u[k])==int and u[k]>=0)
-   for k in ['port','api_port']:
-    require(type(u[k])==int and 1024<=u[k]<=65535 and u[k] not in ports);ports.add(u[k])
-  latest={u['id']:u for u in d['users']}
-  planned=[latest.get(u['id'],u) for u in new['users']]+[u for u in d['users'] if u['id'] not in {v['id'] for v in new['users']}]
-  merged_ports=[u[k] for u in planned for k in ('port','api_port')]
-  require(len(merged_ports)==len(set(merged_ports)))
-  if len([u for u in planned if not u.get('deleted')])>100:error('恢复后用户数超过100，拒绝恢复','Restore would exceed 100 accounts; refusing')
-  plans=[];reserved=restore_reserved_ports()
-  with tempfile.TemporaryDirectory(prefix='users-restore.',dir=base) as tmp:
-   for u in new['users']:
-    p=userdir(u['id']);src=source/'users'/u['id'];current=latest.get(u['id'])
-    if current:u.update(current)
-    u['running']=False
-    if u.get('deleted'):
-     latest.pop(u['id'],None);continue
-    if src.is_symlink() or not src.is_dir():error('备份用户目录异常','Invalid backed-up user directory')
-    candidate=pathlib.Path(tmp)/u['id'];candidate.mkdir(mode=0o700)
-    names=[]
-    for f in src.iterdir():
-     if f.is_symlink() or f.name not in GENERATED or not f.is_file():error('备份用户文件异常','Invalid backed-up user file')
-     if (p/f.name).is_symlink():error('目标用户文件异常','Invalid target user file')
-     shutil.copyfile(f,candidate/f.name);os.chmod(candidate/f.name,0o600);names.append(f.name)
-    require('server.json' in names and 'state.json' in names)
-    cfg=json.loads((candidate/'server.json').read_text())
-    for inbound in cfg['inbounds']:inbound['listen_port']=u['port']
-    cfg.setdefault('experimental',{})['clash_api']={'external_controller':'127.0.0.1:'+str(u['api_port']),'secret':u['api_secret']}
-    requested={('tcp',u['api_port'])}|{('udp' if node['type']=='hysteria2' else 'tcp',node['listen_port']) for node in cfg['inbounds']}
-    if requested & reserved:error('恢复的用户端口与托管服务冲突，未写入用户文件','Restored user endpoint conflicts with a managed service; user files unchanged')
-    atomic(candidate/'server.json',cfg)
-    checking=copy.deepcopy(cfg)
-    for inbound in checking['inbounds']:
-     if inbound['type']=='hysteria2':
-      inbound['tls']['certificate_path']=str(candidate/'certificate.crt');inbound['tls']['key_path']=str(candidate/'private.key')
-    atomic(candidate/'check.json',checking);config_check(candidate/'check.json')
-    plans.append((p,candidate,names));latest.pop(u['id'],None)
-   # Outer restoration snapshots handle rollback on write/service failure.
-   root.mkdir(exist_ok=True,mode=0o700)
-   for p,candidate,names in plans:
-    p.mkdir(exist_ok=True,mode=0o700)
-    for name in names:
-     fd,tmpfile=tempfile.mkstemp(dir=p)
-     try:
-      with os.fdopen(fd,'wb') as f,open(candidate/name,'rb') as source_file:
-       shutil.copyfileobj(source_file,f,1024*1024);f.flush();os.fsync(f.fileno())
-      os.chmod(tmpfile,0o600);os.replace(tmpfile,p/name)
-     finally:
-      if os.path.exists(tmpfile):os.unlink(tmpfile)
-  new['supervisor_enabled']=d.get('supervisor_enabled',True)
-  new['users'].extend(latest.values());new['limit']=max(new['limit'],d['limit'],len([u for u in new['users'] if not u.get('deleted')]))
-  atomic(db,new)
- elif action=='cleanup':cleanup()
- else:error('未知操作','Unknown operation')
-
-PY_USERS
-}
-# Quota users run isolated direct Reality/HY2 cores, so their totals are per account.
-users_guard(){
- local unit=skybyte-users.service file
- if [[ -e $SYSTEMD_DIR/$unit || -L $SYSTEMD_DIR/$unit ]]; then
-  if [[ -L $SYSTEMD_DIR/$unit ]] || ! grep -Fxq 'Description=SKYBYTE managed user quota supervisor' "$SYSTEMD_DIR/$unit" || ! grep -Fxq "ExecStart=/bin/bash $MANAGER_BIN --users-watch" "$SYSTEMD_DIR/$unit"; then err "$(L '用户服务归属异常' 'User service ownership mismatch')"; return 1; fi
- fi
- for file in users.json users users.lock users-worker.lock; do
-  [[ ! -L $BASE/$file ]] || { err "$(L '用户文件是符号链接，拒绝修改' 'User file is a symlink; refusing changes')"; return 1; }
- done
- if [[ ( -f $BASE/users.json || ${1:-} == setup ) && ( -e $MANAGER_BIN || -L $MANAGER_BIN ) ]]; then
-  if [[ -L $MANAGER_BIN ]] || ! grep -q '^# SKYBYTE Manager V2.1 community manager;' "$MANAGER_BIN"; then err "$(L '管理脚本归属异常' 'Manager executable ownership mismatch')"; return 1; fi
- fi
- if [[ -f $BASE/users.json ]]; then users_engine guard || return 1; fi
-}
-users_setup_service(){
- users_guard setup || return 1
- if [[ ! $SCRIPT_PATH -ef $MANAGER_BIN ]]; then command install -m 700 "$SCRIPT_PATH" "$MANAGER_BIN" || return 1; fi
- cat > "$SYSTEMD_DIR/skybyte-users.service" <<EOF
-[Unit]
-Description=SKYBYTE managed user quota supervisor
-After=network-online.target
-Wants=network-online.target
-[Service]
-ExecStart=/bin/bash $MANAGER_BIN --users-watch
-Restart=on-failure
-RestartSec=5
-KillMode=mixed
-TimeoutStopSec=30
-LimitNOFILE=1048576
-UMask=0077
-[Install]
-WantedBy=multi-user.target
-EOF
- systemctl daemon-reload
-}
-users_firewall_allow(){
- [[ -f $BASE/users.json ]] || return 0
- users_guard || return 1
- local rules rule
- rules=$(users_engine firewall_rules "${1:-}") || return 1
- while IFS= read -r rule; do [[ -z $rule ]] || ufw allow "$rule" || return 1; done <<<"$rules"
-}
-users_start(){
- users_guard || return 1
- if ! python3 - "$BASE/users.json" <<'PY'
-import json,sys
-sys.exit(0 if json.load(open(sys.argv[1])).get('supervisor_enabled',True) else 1)
-PY
- then return 0; fi
- users_setup_service && users_engine validate "$BIN" && systemctl enable --now skybyte-users.service
-}
-users_stop(){ users_guard || return 1; if [[ -f $SYSTEMD_DIR/skybyte-users.service ]]; then systemctl stop skybyte-users.service; fi; }
-users_restore_snapshot(){
- local path=$1 limit
- users_guard && users_stop || return 1
- if [[ -f $path/users.json ]]; then
-  if [[ ! -f $BASE/users.json ]]; then
-   limit=$(python3 - "$path/users.json" <<'PY'
-import json,sys
-print(json.load(open(sys.argv[1]))['limit'])
-PY
- ) || return 1
-   users_engine init "$limit" || return 1
-  fi
-  users_engine restore "$path" || return 1
-  users_start || return 1
- elif [[ -f $BASE/users.json ]]; then users_start || return 1; fi
-}
-users_remove(){
- users_guard || return 1
- [[ -f $BASE/users.json || -f $SYSTEMD_DIR/skybyte-users.service ]] || return 0
- if [[ -f $SYSTEMD_DIR/skybyte-users.service ]]; then systemctl disable --now skybyte-users.service || return 1; rm -f "$SYSTEMD_DIR/skybyte-users.service"; fi
- if [[ -f $BASE/users.json ]]; then users_engine cleanup || return 1; fi
- rm -f "$BASE/users.lock" "$BASE/users-worker.lock"
-}
-users_export(){
- local id=$1 path
- local BASE=$BASE META=$META CONF=$CONF
- path=$(users_engine export "$id") || return 1
- BASE=$path; META=$path/state.json; CONF=$path/server.json; exports
-}
-users_qr(){
- local id=$1 mode=${2:-} path
- local BASE=$BASE META=$META CONF=$CONF
- if [[ $mode == --reuse ]]; then
-  path=$BASE/users/$id
-  BASE=$path; META=$path/state.json; CONF=$path/server.json; shadowrocket_qr --reuse
- else
-  path=$(users_engine export "$id") || return 1
-  BASE=$path; META=$path/state.json; CONF=$path/server.json; shadowrocket_qr
- fi
-}
-users_manager(){ run_submenu users_menu_step; }
-users_menu_step(){
- check_owned && users_guard || return 1
- if ! python3 - "$CONF" <<'PY_USERS_PROTOCOLS'
-import json,sys
-sys.exit(0 if any(i.get('type') in ('vless','hysteria2') for i in json.load(open(sys.argv[1])).get('inbounds',[])) else 1)
-PY_USERS_PROTOCOLS
- then warn "$(L 'Argo 单独部署不支持配额用户；请先安装 Reality 或 HY2 直连节点。' 'Quota accounts require a direct Reality or HY2 node; standalone Argo alone is unsupported.')";return 1;fi
- warn "$(L '仅新建的受限账户执行人数、流量和到期限制。原管理员节点及 Argo 不受此配额管理。每个运行账户独立进程/端口，内存随运行账户数增加；请先用 d → 7 检查资源并放行对应端口。' 'Limits apply only to new managed accounts. Existing admin nodes and Argo are outside these quotas. Each running account uses its own process/port and adds memory overhead; inspect resources with d → 7 and allow provider firewall ports.')"
- local choice max name quota days id action port snap
- if [[ $# == 0 || $1 == --menu ]]; then
-  printf '%s' "$GREEN"
-  say '【账户与配额】' '[Accounts and quotas]'
-  prompt_options '1. 初始化用户管理
-2. 添加用户
-3. 查看用量
-4. 修改流量额度' '1. Initialize
-2. Add account
-3. Usage
-4. Change quota'
-  prompt_options '5. 启用/禁用用户
-6. 删除用户
-7. 重置流量
-8. 设置人数上限' '5. Enable/disable
-6. Delete
-7. Reset usage
-8. Set account limit'
-  say '【节点与服务】' '[Nodes and services]'
-  prompt_options '9. 用户节点与二维码
-10. 服务状态
-11. 启动用户服务
-12. 停止用户服务' '9. User exports/QR
-10. Status
-11. Start supervisor
-12. Stop supervisor'
-  say '【有效期与诊断】' '[Validity and diagnostics]'
-  prompt_options '13. 修改有效期
-14. 用户故障诊断
-15. 资源占用
-16. 个人在线订阅
-0. 返回' '13. Change validity
-14. User diagnostics
-15. Resources
-16. Personal subscriptions
-0. Back'
-  printf '%s' "$RESET"
-  [[ ${1:-} != --menu ]] || return 0
-  prompt_read '> ' choice || return 0
- else
-  choice=$1
- fi
-  [[ $choice != 0 ]] || return 0
-  if [[ $choice != 1 && ! -f $BASE/users.json ]]; then err "$(L '请先初始化用户管理' 'Initialize user management first')"; return 0; fi
-  case $choice in
-   1)
-    [[ ! -f $BASE/users.json ]] || { err "$(L '用户管理已存在，拒绝覆盖' 'User management exists; refusing overwrite')"; return 0; }
-    prompt_read "$(L '最多用户数 [10]（1-100）：' 'Maximum accounts [10] (1-100): ')" max || return 0
-    max=${max:-10}
-    if ! valid_port "$max" || ! (( 10#$max<=100 )); then err "$(L '账户上限须为1至100' 'Account limit must be 1-100')"; return 1; fi
-    users_guard setup || return 1
-    confirm "$(L '初始化独立用户服务？已有节点将保留。' 'Initialize isolated user services? Existing nodes remain.')" || return 0
-    snap=$(backup) || return 1
-    users_engine init "$max" && users_start || return 1
-    say "初始化完成；备份：$snap" "Initialized; backup: $snap";;
-   2)
-    prompt_read "$(L '用户名：' 'User name: ')" name || return 0
-    prompt_read "$(L '总流量 GiB [100]：' 'Total quota GiB [100]: ')" quota || return 0
-    prompt_read "$(L '有效天数 [30]：' 'Validity days [30]: ')" days || return 0
-    id=$(users_engine add "$name" "${quota:-100}" "${days:-30}") || return 1
-    port=$(python3 - "$BASE/users.json" "$id" <<'PY'
-import json,sys
-print(next(u['port'] for u in json.load(open(sys.argv[1]))['users'] if u['id']==sys.argv[2]))
-PY
- ) || return 1
-    if command -v ufw >/dev/null && LC_ALL=C ufw status | grep -q '^Status: active'; then
-     users_firewall_allow "$id" || return 1
-    fi
-    users_start || return 1
-    ok "$(L '已创建用户 ID：' 'Created account ID: ')$id"
-    warn "$(L "请在云防火墙放行节点端口 ${port}；控制 API 仅监听本机，不应公开。" "Allow node port $port in provider firewall; the controller API stays loopback-only.")"
-    users_export "$id";;
-   3) report_output users_engine list;;
-   4)
-    report_output users_engine list
-    prompt_read "$(L '用户 ID：' 'Account ID: ')" id || return 0
-    prompt_read "$(L '总流量 GiB：' 'Total quota GiB: ')" quota || return 0
-    confirm "$(L '只修改流量额度，保留到期时间和累计用量？' 'Change quota only, retaining expiry and usage?')" || return 0
-    users_engine quota "$id" "$quota";;
-   5)
-    report_output users_engine list
-    prompt_read "$(L '用户 ID：' 'Account ID: ')" id || return 0
-    prompt_read "$(L '1 启用  2 禁用：' '1 Enable  2 Disable: ')" action || return 0
-    case $action in 1) users_engine enable "$id" || return 1; if command -v ufw >/dev/null && LC_ALL=C ufw status | grep -q '^Status: active'; then users_firewall_allow "$id"; fi;; 2) users_engine disable "$id";; *) return 1;; esac;;
-   6|7)
-    report_output users_engine list
-    prompt_read "$(L '用户 ID：' 'Account ID: ')" id || return 0
-    confirm "$(L '确认删除用户或重置其累计流量？' 'Confirm deleting the account or resetting its cumulative usage?')" || return 0
-    if [[ $choice == 6 ]]; then users_engine delete "$id"; else users_engine reset "$id"; fi;;
-   8)
-    prompt_read "$(L '最多用户数（1-100）：' 'Maximum accounts (1-100): ')" max || return 0
-    users_engine limit "$max";;
-   9)
-    report_output users_engine list
-    prompt_read "$(L '用户 ID：' 'Account ID: ')" id || return 0
-    users_export "$id" && users_qr "$id" --reuse;;
-   10) systemctl --no-pager status skybyte-users.service || :; report_output users_engine list;;
-   11) users_engine service on && users_start;;
-   13)
-    report_output users_engine list
-    prompt_read "$(L '用户 ID：' 'Account ID: ')" id || return 0
-    prompt_read "$(L '从现在起有效天数：' 'Validity days from now: ')" days || return 0
-    confirm "$(L '从现在重新设置有效期，保留额度和累计用量？' 'Set validity from now, retaining quota and usage?')" || return 0
-    users_engine validity "$id" "$days";;
-   14) users_diagnostics;;
-   15) report_output resource_info;;
-   16) online_user;;
-   12) if confirm "$(L '停止全部受限用户节点？' 'Stop all quota-managed user nodes?')"; then users_engine service off && users_stop; fi;;
-   *) err "$(L '无效选项' 'Invalid selection')";;
-  esac
-}
 # modules/argo.sh — build-time module; assembled by scripts/build.py.
 argo_state(){
  python3 - "$BASE/argo-state.json" "$1" <<'PY'
@@ -4014,9 +3276,7 @@ PY
 }
 argo_setup_units(){
  argo_guard || return 1
- if [[ -L $MANAGER_BIN ]]; then err "$(L '管理脚本不能是符号链接' 'Manager executable cannot be a symlink')"; return 1; fi
- if [[ -e $MANAGER_BIN ]] && ! grep -q '^# SKYBYTE Manager V2.1 community manager;' "$MANAGER_BIN"; then err "$(L '管理脚本路径被其他程序占用' 'Manager executable path is occupied')"; return 1; fi
- if [[ ! $SCRIPT_PATH -ef $MANAGER_BIN ]]; then command install -m 700 "$SCRIPT_PATH" "$MANAGER_BIN" || return 1; fi
+ install_service_manager || return 1
  cat >"$SYSTEMD_DIR/skybyte-argo-node.service" <<EOF
 [Unit]
 Description=SKYBYTE managed skybyte-argo-node.service
@@ -4374,8 +3634,6 @@ def recover(path, item):
         os.close(fd)
         try:
             source = stage / item['copy']
-            if path == base / 'users.json' and (stage / 'final-ledger').is_file():
-                source = stage / 'final-ledger'
             shutil.copy2(source, tmp)
             if os.geteuid() == 0:
                 os.chown(tmp, item['uid'], item['gid'])
@@ -4396,7 +3654,7 @@ if action == 'capture':
     inventory = {}
     for name in paths:
         path = Path(name)
-        if path.is_dir() and path not in [base / d for d in ('acme','users','haproxy','xhttp','xhttp-core')]:
+        if path.is_dir() and path not in [base / d for d in ('acme','haproxy','xhttp','xhttp-core')]:
             raise ValueError('Unexpected directory: ' + name)
         record(path)
     index.write_text(json.dumps([(str(k), v) for k, v in inventory.items()]))
@@ -4498,12 +3756,12 @@ uninstall_manager() (
   if [[ -f $META ]];then
    main=true
    validate_main_removal || return 1
-   paths+=("$BIN" "$CONF" "$META" "$BASE/users" "$BASE/acme" "$BASE/haproxy")
+   paths+=("$BIN" "$CONF" "$META" "$BASE/acme" "$BASE/haproxy")
    while IFS= read -r file;do [[ -z $file ]] || paths+=("$file");done <<<"$managed_certs"
-   for file in "${artifacts[@]}" users.json argo-state.json argo-server.json argo-empty.yml argo.token cloudflared warp-state.json warp-gateway.json warp-client.json subscriptions.json subscription-backup.crt subscription-backup.key acme-state.json certificate-status.json;do
+   for file in "${artifacts[@]}" argo-state.json argo-server.json argo-empty.yml argo.token cloudflared warp-state.json warp-gateway.json warp-client.json subscriptions.json subscription-backup.crt subscription-backup.key acme-state.json certificate-status.json;do
     paths+=("$BASE/$file")
    done
-   units+=(skybyte-warp-gateway.service sing-box.service skybyte-users.service skybyte-argo-node.service skybyte-argo-tunnel.service skybyte-subscriptions.service skybyte-haproxy.service singbox-v2-hop.service skybyte-acme.service skybyte-acme.timer skybyte-certificate.service skybyte-certificate.timer singbox-v2-update.service singbox-v2-update.timer)
+   units+=(skybyte-warp-gateway.service sing-box.service skybyte-argo-node.service skybyte-argo-tunnel.service skybyte-subscriptions.service skybyte-haproxy.service singbox-v2-hop.service skybyte-acme.service skybyte-acme.timer skybyte-certificate.service skybyte-certificate.timer singbox-v2-update.service singbox-v2-update.timer)
   fi
   say '将移除以下托管服务及配置，保留私密备份和外部证书。' 'Remove these managed services and configurations. Keep private backups and external certificates.'
   for name in "${units[@]}";do
@@ -4539,22 +3797,11 @@ uninstall_manager() (
   fi
   rm -f -- "$BASE/skybyte-$task.status" || return 1
  done
- if [[ $main == true ]];then
-  removal_step users-stop users_stop || return 1
-  if [[ -f $BASE/users.json ]];then
-   removal_step ledger users_engine ledger "$snap" || return 1
-   removal_step manifest backup_engine reseal "$snap" || return 1
-   # Preserve the supervisor's final sample for a late uninstall rollback.
-   cp -p -- "$BASE/users.json" "$journal/final.tmp" || return 1
-   mv -- "$journal/final.tmp" "$journal/final-ledger" || return 1
-  fi
- fi
  if [[ $extra == true ]];then removal_step XHTTP xhttp_command purge --confirmed || return 1;fi
  if [[ $main == true ]];then
   removal_step subscriptions online_remove || return 1
   removal_step HAProxy haproxy_engine purge >/dev/null || return 1
   removal_step ACME acme_remove || return 1
-  removal_step users users_remove || return 1
   if [[ -f $BASE/warp-client.json ]];then external=true;fi
   removal_step WARP warp_remove || return 1
   if [[ -f $BASE/argo-state.json ]];then removal_step Argo argo_remove_internal || return 1;fi
@@ -4571,7 +3818,6 @@ uninstall_manager() (
 
 validate_main_removal(){
  certificate_guard && warp_guard && hop_guard && acme_guard && online_guard && haproxy_guard || return 1
- users_guard || return 1
  check_owned || return 1
  argo_guard || return 1
  local unit file description
@@ -4681,6 +3927,7 @@ manager_rollback(){
  return 1
 }
 manager_update_apply() (
+ upgrade_guard "$SYSTEMD_DIR" || return 1
  local candidate=$1 version=$2 snapshot=$3 path unit item committed=false published=false
  local -a targets=("$MANAGER_LIB") paused=()
  for path in "$MANAGER_LIB" "$MANAGER_BIN";do
@@ -4693,7 +3940,7 @@ manager_update_apply() (
   fi
  done
  bash -n "$candidate" && [[ $(bash "$candidate" --self-check) == "$version" ]] || return 1
- users_guard && argo_guard && online_guard || return 1
+ argo_guard && online_guard || return 1
  mkdir -m 700 "$snapshot" || return 1
  for path in "${targets[@]}";do
   if [[ -f $path ]];then cp -p "$path" "$snapshot/${path##*/}" || return 1;fi
@@ -4702,7 +3949,7 @@ manager_update_apply() (
  trap 'exit 130' INT
  trap 'exit 143' TERM
  trap 'exit 129' HUP
- for item in users.json:skybyte-users.service argo-state.json:skybyte-argo-tunnel.service subscriptions.json:skybyte-subscriptions.service;do
+ for item in argo-state.json:skybyte-argo-tunnel.service subscriptions.json:skybyte-subscriptions.service;do
   unit=${item#*:}
   if [[ -f $BASE/${item%:*} ]] && systemctl is-active --quiet "$unit";then
    paused+=("$unit")
@@ -4811,7 +4058,7 @@ import sys
 sys.exit(0 if tuple(map(int,sys.argv[2].split('.')))>tuple(map(int,sys.argv[1].split('.'))) else 1)
 PY
  then rm -rf "$tmp"; warn "$(L '当前版本更新，不自动降级' 'Current version is newer; refusing downgrade')"; return 0; fi
- confirm "$(L '更新管理脚本？正在运行的用户配额、Argo 隧道和 HTTPS 订阅服务会短暂重启。' 'Update manager? Active quota, Argo tunnel and HTTPS subscription services will briefly restart.')" || { rm -rf "$tmp"; return 0; }
+ confirm "$(L '更新管理脚本？正在运行的Argo 隧道和 HTTPS 订阅服务会短暂重启。' 'Update manager? Active Argo tunnel and HTTPS subscription services will briefly restart.')" || { rm -rf "$tmp"; return 0; }
  digest=$(python3 - "$tmp/release.json" <<'PY'
 import json,sys
 print(next(a['digest'][7:] for a in json.load(open(sys.argv[1]))['assets'] if a['name']=='singbox-v2.sh'))
@@ -4828,23 +4075,10 @@ PY
  rc=0; manager_update_apply "$tmp/candidate" "$version" "$snapshot" || rc=$?
  rm -rf "$tmp"; return "$rc"
 }
-users_summary(){
- if [[ -f $BASE/users.json ]]; then
-  users_engine summary || warn "$(L '用户数据异常，请进入用户诊断' 'Invalid user data; open diagnostics')"
-  startup_service_info "$(L '用户配额服务' 'User quota supervisor')" true skybyte-users.service
- else say '用户管理：尚未初始化' 'User management: not initialized'; fi
-}
-users_diagnostics(){
- users_guard || return 1
- report_output users_engine diagnose
- say '恢复步骤：修复配置/端口冲突后，选择启用用户；服务未启动时选择启动用户服务。' 'Recovery: fix config/port conflicts, then enable the account; start the supervisor if inactive.'
- say '日志可能含节点地址，请在本机检查，不要公开完整日志。' 'Logs may contain node addresses; inspect locally and avoid publishing full logs.'
- systemctl --no-pager status skybyte-users.service || :
-}
 resource_info(){
  require_cmd ps || { say '请安装 procps 后重试' 'Install procps and retry'; return 1; }
  python3 - "$BASE" "$BIN" "${LANGUAGE_CHOICE:-zh_CN}" <<'PY'
-"""Read-only managed-core memory snapshots and conservative account planning."""
+"""Read-only process and memory snapshots for sing-box and Xray."""
 from pathlib import Path
 import re
 import subprocess
@@ -4858,16 +4092,14 @@ def processes(text, base, binary):
     """Select exact managed executable/config prefixes; never expose argv."""
     prefix = str(binary) + ' run -c '
     xhttp_prefix = str(base / 'xhttp-core/xray') + ' run -config '
-    users = str(base / 'users') + '/'
     result = []
     for line in text.splitlines():
         fields = line.split(None, 2)
         if (len(fields) != 3 or not fields[0].isdigit() or not fields[1].isdigit()
                 or not fields[2].startswith((prefix, xhttp_prefix))):
             continue
-        config = fields[2][len(xhttp_prefix if fields[2].startswith(xhttp_prefix) else prefix):]
         result.append({'pid': int(fields[0]), 'rss': int(fields[1]),
-                       'account': config if config.startswith(users) else None})
+                       'core': 'Xray' if fields[2].startswith(xhttp_prefix) else 'sing-box'})
     return result
 
 
@@ -4950,32 +4182,16 @@ def pss_snapshot(records, proc=Path('/proc')):
     return sum(values) if values else None
 
 
-def capacity(records, total, available):
-    """Heuristic only: reserve 25%/256 MiB and budget twice maximum user RSS."""
-    users = [row for row in records if row['account']]
-    if not users or total is None or available is None or total <= 0:
-        return None
-    largest = max(row['rss'] for row in users)
-    if largest <= 0:
-        return None
-    reserve = max(256 * MIB_KIB, (total + 3) // 4)
-    budget = largest * 2
-    additional = max(0, available - reserve) // budget
-    # Account management supports at most 100 accounts. This is not a new limit.
-    running = len({row['account'] for row in users})
-    return reserve, budget, min(max(0, 100 - running), additional)
-
-
 def render(records, total, available, limited, pss, en):
     def label(zh, english):
         return english if en else zh
-    users = [row for row in records if row['account']]
-    lines = [label('sing-box 进程数 / RSS：', 'sing-box processes / RSS: ') +
-             f"{len(records)} / {sum(row['rss'] for row in records)/MIB_KIB:.1f} MiB",
-             label('受限用户进程数 / RSS：', 'Quota user processes / RSS: ') +
-             f"{len(users)} / {sum(row['rss'] for row in users)/MIB_KIB:.1f} MiB",
-             label('运行受限账号数：', 'Running quota accounts: ') +
-             str(len({row['account'] for row in users}))]
+    lines = []
+    for core in ('sing-box', 'Xray'):
+        rows = [row for row in records if row['core'] == core]
+        if core == 'Xray' and not rows:
+            continue
+        lines.append(core + label(' 进程数 / RSS：', ' processes / RSS: ') +
+                     f"{len(rows)} / {sum(row['rss'] for row in rows)/MIB_KIB:.1f} MiB")
     if pss is not None:
         lines.append(label('核心合计 PSS（按比例计入共享页）：', 'Core PSS (shared pages apportioned): ') + f'{pss/MIB_KIB:.1f} MiB')
     else:
@@ -4983,20 +4199,13 @@ def render(records, total, available, limited, pss, en):
     if total is not None and available is not None:
         lines.append(label('可用 / 有效总内存：', 'Available / effective total RAM: ') + f'{available/MIB_KIB:.1f} / {total/MIB_KIB:.1f} MiB')
     else:
-        lines.append(label('可用内存：未知，不估算新增账号容量。', 'Available RAM unknown; no additional-account estimate.'))
+        lines.append(label('可用内存未知。', 'Available RAM unknown.'))
     if limited:
-        lines.append(label('已按可见 cgroup 内存限制收紧可用预算。', 'Budget constrained by visible cgroup memory limits.'))
-    estimate = capacity(records, total, available)
-    if estimate is None:
-        lines.append(label('容量估算：数据不足，请先运行一个受限账号后观察。', 'Capacity estimate: insufficient data; observe a running quota account first.') if not users else label('容量估算：内存或进程样本不完整，暂不估算。', 'Capacity estimate: incomplete memory/process samples; no estimate.'))
-    else:
-        reserve, budget, additional = estimate
-        lines += [label('保留余量（总内存 25%，至少 256 MiB）：', 'Reserved headroom (25%, at least 256 MiB): ') + f'{reserve/MIB_KIB:.1f} MiB',
-                  label('每新增账号参考预算（当前最大账号 RSS × 2）：', 'Budget per new account (largest current user RSS × 2): ') + f'{budget/MIB_KIB:.1f} MiB',
-                  label('可增加的运行账号参考数（仅内存）：', 'Additional running-account estimate (memory only): ') + str(additional)]
-        if not additional:
-            lines.append(label('余量不足，建议先减少运行账号或升级内存。', 'Insufficient headroom; reduce running accounts or add RAM first.'))
-    lines.append(label('这是当前快照与经验估算；连接数、HY2 缓冲和流量负载会增加占用，不能保证承载人数。', 'Snapshot and heuristic only: connections, HY2 buffers and traffic add memory; account capacity is not guaranteed.'))
+        lines.append(label('已计入可见的 cgroup 内存限制。', 'Visible cgroup memory limits applied.'))
+    if total and available is not None:
+        lines.append(label('可用内存占比：', 'Available RAM: ') + f'{available / total:.1%}')
+        if available < max(256 * MIB_KIB, total // 4):
+            lines.append(label('内存余量不足，建议检查进程占用。', 'Insufficient headroom. Check process memory use.'))
     return '\n'.join(lines)
 
 
@@ -5068,27 +4277,18 @@ os.replace(tmp,p)
 PY
 }
 certificate_reload(){
- check_owned && certificate_guard && users_guard || return 1
- local identity cert key name fingerprint snap active=false admin=false
+ check_owned && certificate_guard || return 1
+ local identity cert key name fingerprint snap
  identity=$(certificate_identity) || return 1
  { IFS= read -r cert; IFS= read -r key; IFS= read -r name; } <<<"$identity"
  validate_certificate "$cert" "$key" "$name" && "$BIN" check -c "$CONF" || return 1
  fingerprint=$(openssl x509 -in "$cert" -noout -fingerprint -sha256) || return 1
  snap=$(backup) || return 1
- if systemctl is-active --quiet sing-box.service; then admin=true; fi
- if [[ -f $BASE/users.json ]] && systemctl is-active --quiet skybyte-users.service; then active=true; users_stop || return 1; fi
- if [[ -f $BASE/users.json ]]; then
-  if ! users_engine certificates || ! users_engine validate "$BIN"; then users_restore_snapshot "$snap" || :; [[ $active == true ]] || users_stop || :; return 1; fi
- fi
- if { [[ $admin == true ]] && ! { systemctl restart sing-box.service && service_healthy; }; } ||
-    { [[ $active == true ]] && ! { systemctl start skybyte-users.service && systemctl is-active --quiet skybyte-users.service; }; }; then
-  [[ $active != true ]] || users_stop || :
-  users_restore_snapshot "$snap" || :
-  [[ $active == true ]] || users_stop || :
-  err "$(L '重载失败，已尝试恢复用户证书；请检查主服务' 'Reload failed; attempted user certificate rollback; inspect main service')"; return 1
+ if systemctl is-active --quiet sing-box.service && ! { systemctl restart sing-box.service && service_healthy; };then
+  err "$(L "重载失败，请检查主服务。备份：$snap" "Reload failed. Inspect the main service. Backup: $snap")"
+  return 1
  fi
  exports >/dev/null || return 1
- if [[ -f $BASE/users.json ]]; then users_engine export_all | while IFS= read -r id; do users_export "$id" >/dev/null || return 1; done; fi
  certificate_record "$fingerprint" || return 1
  ok "$(L '证书已同步并重载原先运行的 HY2 服务' 'Certificate synchronized; previously running HY2 services reloaded')"
  warn "$(L '自签名证书更换后，客户端须重新核实并导入信任。' 'If a self-signed certificate changed, verify and re-import client trust.')"
@@ -5137,9 +4337,8 @@ certificate_menu(){
   1) report_output certificate_info;;
   2) confirm "$(L '同步证书并重启正在运行的 HY2 服务？' 'Sync certificates and restart active HY2 services?')" || return 0; certificate_reload;;
   3)
-   users_guard setup || return 1
    certificate_check || return 1
-   if [[ ! $SCRIPT_PATH -ef $MANAGER_BIN ]]; then command install -m 700 "$SCRIPT_PATH" "$MANAGER_BIN" || return 1; fi
+   install_service_manager || return 1
    cat >"$SYSTEMD_DIR/skybyte-certificate.service" <<UNIT
 [Unit]
 Description=SKYBYTE managed certificate monitor
@@ -6795,7 +5994,7 @@ reality_replace(){
   err "$(L '新目标检测未通过，保留原配置。' 'New target failed checks; original configuration retained.')";return 1
  fi
  warn "$(L '更换会短暂重启正在运行的服务；保留 UUID、密钥及端口。所有 Reality 客户端需重新导入更新后的节点。' 'Running services will briefly restart; UUIDs, keys and ports are retained. Re-import updated nodes on all Reality clients.')"
- confirm "$(L '将管理员及受限用户的 Reality 握手网站更换为上述目标？' 'Apply this target to administrator and quota-managed Reality nodes?')" || return 0
+ confirm "$(L '将主节点的 Reality 握手网站更换为上述目标？' 'Apply this target to the main Reality node?')" || return 0
  configuration_apply reality "$sni" "$host" "$number" || return 1
  ok "$(L 'Reality 握手网站已更换；请重新导入节点或更新客户端 SNI。' 'Reality target updated; re-import nodes or update client SNI.')"
 }
@@ -7590,12 +6789,6 @@ def render(baseline,mode,port,udp,domains,relay=None):
 def config_paths(base,conf):
     paths=[conf]
     if (base/'argo-state.json').exists():paths.append(base/'argo-server.json')
-    if (base/'users.json').exists():
-        users=json.loads((base/'users.json').read_text())
-        if users.get('owner')!='SKYBYTE user quotas v1':raise ValueError('Invalid user owner')
-        for u in users['users']:
-            if not re.fullmatch('[0-9a-f]{16}',u['id']):raise ValueError('Invalid account ID')
-            if not u.get('deleted'):paths.append(base/'users'/u['id']/'server.json')
     for p in paths:
         if p.is_symlink() or p.parent.is_symlink():raise ValueError('Config symlink')
     return paths
@@ -7674,8 +6867,7 @@ def restore_routing(base,conf,snapshot,binary):
     planned={}
     for path in config_paths(base,conf):
         if path==conf:source=snapshot/'config'/'config.json'
-        elif path==base/'argo-server.json':source=snapshot/'argo-server.json'
-        else:source=snapshot/'users'/path.parent.name/'server.json'
+        else:source=snapshot/'argo-server.json'
         current=json.loads(path.read_text());originals[path]=copy.deepcopy(current)
         if source.exists():
             if source.is_symlink():raise ValueError('Backup symlink')
@@ -7683,10 +6875,10 @@ def restore_routing(base,conf,snapshot,binary):
         else:
             old=prior['configs'].get(str(path)) if prior else None
             if old:
-                if view(current)!=old['applied']:raise ValueError('New account routing changed; refusing overwrite')
+                if view(current)!=old['applied']:raise ValueError('New node routing changed; refusing overwrite')
                 baseline=old['baseline']
             else:
-                if any(o['type']!='direct' for o in current['outbounds']):raise ValueError('Unmanaged new account routing')
+                if any(o['type']!='direct' for o in current['outbounds']):raise ValueError('Unmanaged new node routing')
                 baseline=view(current)
             routing=render(baseline,new['mode'],new['port'],new['udp'],new['domains'],new.get('relay') if new.get('provider')=='relay' else None) if new else baseline
             if new:new['configs'][str(path)]={'baseline':baseline,'applied':routing}
@@ -7879,28 +7071,38 @@ warp_loopback(){
  done < <(printf '%s\n' "$listeners" | awk '{print $4}')
 }
 warp_resume(){
- local admin=$1 argo=$2 users=$3
+ local admin=$1 argo=$2
  if [[ $admin == true ]]; then systemctl restart sing-box.service && service_healthy || return 1; fi
  if [[ $argo == true ]]; then systemctl restart skybyte-argo-node.service && systemctl is-active --quiet skybyte-argo-node.service || return 1; fi
- if [[ $users == true ]]; then systemctl start skybyte-users.service && systemctl is-active --quiet skybyte-users.service || return 1; fi
+}
+# The routing engine validates all candidates and publishes them atomically.
+# Do not interrupt active connections when a candidate fails validation.
+routing_apply(){
+ local operation=$1 mode=$2 snap admin=false argo=false
+ snap=$(backup) || return 1
+ if systemctl is-active --quiet sing-box.service;then admin=true;fi
+ if [[ -f $BASE/argo-state.json ]] && systemctl is-active --quiet skybyte-argo-node.service;then argo=true;fi
+ warp_engine "$@" || return 1
+ if ! warp_resume "$admin" "$argo";then
+  if warp_engine restore "$snap" && warp_resume "$admin" "$argo";then
+   err "$(L '重启失败，已恢复原出站策略和服务。' 'Restart failed. Previous routing and services restored.')"
+  else
+   err "$(L '回滚未完成，请检查服务和备份：' 'Rollback incomplete. Check services and backup: ')$snap"
+  fi
+  return 1
+ fi
+ if [[ $operation == relay_switch ]];then
+  ok "$(L '中转出站模式已应用：' 'Relay routing applied: ')$mode"
+ else
+  ok "$(L '已应用出站模式：' 'Outbound mode applied: ')$mode"
+ fi
+ say "备份：$snap" "Backup: $snap"
 }
 warp_switch(){
- local mode=$1 port=$2 udp=$3 domains=$4 snap admin=false argo=false users=false
- check_owned && warp_guard && users_guard && argo_guard || return 1
- if [[ $mode != direct ]]; then warp_loopback "$port" && warp_verify "$port" || return 1; fi
- snap=$(backup) || return 1
- if systemctl is-active --quiet sing-box.service; then admin=true; fi
- if [[ -f $BASE/argo-state.json ]] && systemctl is-active --quiet skybyte-argo-node.service; then argo=true; fi
- if [[ -f $BASE/users.json ]] && systemctl is-active --quiet skybyte-users.service; then users=true; users_stop || return 1; fi
- if ! warp_engine switch "$mode" "$port" "$udp" "$domains"; then warp_resume "$admin" "$argo" "$users" || :; return 1; fi
- if ! warp_resume "$admin" "$argo" "$users"; then
-  [[ $users != true ]] || users_stop || :
-  warp_engine restore "$snap" || return 1
-  warp_resume "$admin" "$argo" "$users" || :
-  err "$(L 'WARP 分流重启失败，已回滚路由' 'WARP restart failed; routing rolled back')"; return 1
- fi
- ok "$(L '已应用出站模式：' 'Outbound mode applied: ')$mode"
- say "备份：$snap" "Backup: $snap"
+ local mode=$1 port=$2 udp=$3 domains=$4
+ check_owned && warp_guard && argo_guard || return 1
+ if [[ $mode != direct ]];then warp_loopback "$port" && warp_verify "$port" || return 1;fi
+ routing_apply switch "$mode" "$port" "$udp" "$domains"
 }
 warp_proxy_capability(){
  python3 - "$1" <<'PY_SOCKS_CAP'
@@ -8211,22 +7413,10 @@ relay_verify(){
  say '本次只验证 TCP / HTTPS 出口，不验证 UDP、实际速度、IP 类型或平台访问权限。' 'This test verifies TCP/HTTPS only. It does not verify UDP, speed, IP classification or platform access.'
 }
 relay_switch(){
- local mode=$1 profile=$2 domains=${3:-example.com} snap admin=false argo=false users=false
- check_owned && warp_guard && users_guard && argo_guard || return 1
+ local mode=$1 profile=$2 domains=${3:-example.com}
+ check_owned && warp_guard && argo_guard || return 1
  if [[ $mode != direct ]];then relay_verify "$profile" || return 1;fi
- snap=$(backup) || return 1
- if systemctl is-active --quiet sing-box.service;then admin=true;fi
- if [[ -f $BASE/argo-state.json ]] && systemctl is-active --quiet skybyte-argo-node.service;then argo=true;fi
- if [[ -f $BASE/users.json ]] && systemctl is-active --quiet skybyte-users.service;then users=true;users_stop || return 1;fi
- if ! warp_engine relay_switch "$mode" "$profile" "$domains";then warp_resume "$admin" "$argo" "$users" || :;return 1;fi
- if ! warp_resume "$admin" "$argo" "$users";then
-  if [[ $users == true ]];then users_stop || :;fi
-  warp_engine restore "$snap" || return 1
-  warp_resume "$admin" "$argo" "$users" || :
-  err "$(L '中转重启失败，已回滚原出站配置。' 'Relay restart failed; previous routing restored.')";return 1
- fi
- ok "$(L '中转出站模式已应用：' 'Relay routing applied: ')$mode"
- say "备份：$snap" "Backup: $snap"
+ routing_apply relay_switch "$mode" "$profile" "$domains"
 }
 relay_proxy_prepare() (
  set +x
@@ -8319,7 +7509,7 @@ relay_import_menu() (
   2) mode=restricted;prompt_read "$(L '域名后缀，空格分隔：' 'Domain suffixes, space-separated: ')" domains || { rm -rf "$stage";return 0; };;
   0) rm -rf "$stage";return 0;; *) rm -rf "$stage";return 1;;
  esac
- warn "$(L '此操作替换当前 WARP / 中转出站策略，并短暂重启运行中的管理员、用户和 Argo 节点。客户端仍连接本 VPS；落地凭据不会导出给用户。' 'This replaces current WARP / relay routing and briefly restarts active admin, account and Argo nodes. Clients still connect to this VPS; landing credentials are not exported.')"
+ warn "$(L '此操作替换当前 WARP / 中转出站策略，并短暂重启运行中的主节点和 Argo 节点。客户端仍连接本 VPS；落地凭据不会导出到客户端。' 'This replaces current WARP / relay routing and briefly restarts active main and Argo nodes. Clients still connect to this VPS; landing credentials are not exported.')"
  if confirm "$(L '验证落地并启用中转？' 'Verify the landing node and enable relay?')";then relay_switch "$mode" "$stage/profile.json" "$domains" || rc=$?;fi
  rm -rf "$stage";return "$rc"
 )
@@ -8536,7 +7726,7 @@ def integrated_xhttp_ports(base):
     return ports
 
 
-def managed_reserved_ports(base, conf, *, include_users=True, include_haproxy=True, include_xhttp=True, include_udp=False):
+def managed_reserved_ports(base, conf, *, include_haproxy=True, include_xhttp=True, include_udp=False):
     """Collect reserved (proto, port) or TCP port integers across managed services."""
     from pathlib import Path
     import json, re
@@ -8562,12 +7752,6 @@ def managed_reserved_ports(base, conf, *, include_users=True, include_haproxy=Tr
         for number in integrated_xhttp_ports(base):
             add('tcp', number)
     configs = [Path(conf), base / 'argo-server.json', base / 'warp-gateway.json']
-    if include_users:
-        users = base / 'users'
-        if users.is_symlink():
-            raise ValueError('Unsafe managed users directory')
-        if users.exists():
-            configs += list(users.glob('*/server.json'))
     for path in configs:
         if not path.exists() and not path.is_symlink():
             continue
@@ -8753,7 +7937,7 @@ class Relay:
             if os.path.exists(tmp): os.unlink(tmp)
 
     def reserved(self):
-        return managed_reserved_ports(self.base, self.conf, include_users=True, include_haproxy=False, include_xhttp=True, include_udp=False)
+        return managed_reserved_ports(self.base, self.conf, include_haproxy=False, include_xhttp=True, include_udp=False)
 
     def preflight(self, state, old=None, active=False, probe=True):
         reserved = self.reserved()
@@ -8893,7 +8077,6 @@ class Relay:
                 if directory.is_symlink() or not directory.is_dir(): raise ValueError('Invalid candidate directory')
                 paths = list(directory.glob('[0-9]*-config.json'))
                 paths += [p for p in (directory / 'config/config.json', directory / 'argo-server.json', directory / 'warp-gateway.json') if p.exists()]
-                paths += list((directory / 'users').glob('*/server.json'))
                 wanted = set()
                 for path in paths:
                     if path.is_symlink() or path.parent.is_symlink() or path.stat().st_size > 4 * 1024**2: raise ValueError('Unsafe candidate config')
@@ -9027,7 +8210,7 @@ Path: phone → A HAProxy TCP forwarder → B node → website.
    and its connection port to A's forwarding port. Keep B's password/UUID, SNI, Reality keys,
    fingerprint and certificate verification settings. A does not need B's private key.
 5. Connect with the edited node in Shadowrocket. Websites should see B's actual exit IP.
-   B handles node authentication, per-user usage, quotas and expiry. Manage users on B.
+   B handles node authentication. Keep its credentials private.
 
 This mode passes TCP bytes without terminating TLS. A does not require B's public CA file;
 the phone must still securely trust B's certificate if B uses self-signed TLS.
@@ -9058,7 +8241,7 @@ A：线路较好的中转服务器。B：住宅 IP 落地服务器。
 4. 在手机上复制 B 的节点，只把连接地址改为 A 的公网 IP / 域名，端口改为 A 的转发端口。
    保留 B 的密码 / UUID、SNI、Reality 公钥、指纹及证书验证设置。A 不需要 B 的私钥。
 5. 小火箭连接修改后的节点，网站看到的出口应为 B。
-   节点认证、每人用量、配额和有效期都由 B 管理，请在 B 上添加用户。
+   节点认证由 B 负责，请妥善保管节点凭据。
 
 此模式原样转发 TCP 数据，不终止 TLS。A 不需要复制 B 的公开 CA 文件；
 如果 B 使用自签名 TLS，手机仍需安全地信任 B 的证书。
@@ -9082,7 +8265,7 @@ haproxy_menu(){
  # --menu renders only; a numeric argument executes one selected operation.
  if [[ $# == 0 || $1 == --menu ]]; then
  printf '%s' "$YELLOW"
- say 'TCP 透传：手机使用 B 的节点参数，连接 A 的转发端口；用量与配额在 B 管理。' "TCP passthrough: the phone uses B's node parameters through A's forwarding port; manage usage/quotas on B."
+ say 'TCP 透传：手机使用 B 的节点参数，连接 A 的转发端口；由 B 验证凭据。' "TCP passthrough: the phone uses B's node parameters through A's forwarding port; B verifies the credentials."
  printf '%s' "$RESET"
  prompt_options $' 1. 添加 TCP 规则\n 2. 修改 TCP 规则\n 3. 规则与状态\n 4. 启动与开机自启\n 5. 停止并关闭自启\n 6. 重启\n 7. 测试 B 的 TCP 连接\n 8. 删除规则\n 9. 备份\n10. 恢复\n11. 卸载 HAProxy 中转\n12. 使用说明\n 0. 返回' $' 1. Add TCP rule\n 2. Edit TCP rule\n 3. Rules/status\n 4. Start/enable at boot\n 5. Stop/disable at boot\n 6. Restart\n 7. Test B TCP\n 8. Remove rule\n 9. Backup\n10. Restore\n11. Uninstall HAProxy relay\n12. Usage guide\n 0. Back'
  [[ ${1:-} != --menu ]] || return 0
@@ -9245,7 +8428,6 @@ def check(root):
   if not (root/name).is_file():raise ValueError('Incomplete backup')
  json.loads((root/'state.json').read_text())
  paths=[root/'config/config.json']
- paths+=list((root/'users').glob('*/server.json'))
  paths += [root/n for n in ('argo-server.json','warp-gateway.json') if (root/n).exists()]
  for path in paths:
   cfg=json.loads(path.read_text())
@@ -9347,7 +8529,7 @@ def summary(root):
  print('入站数量 / Inbounds:',len(before.get('inbounds',[])),'->',len(after.get('inbounds',[])))
  for name,live in [('state.json',base/'state.json'),('sing-box.bin',pathlib.Path(binary))]:
   if not live.is_file() or file_digest(live)!=file_digest(root/name):print('差异 / Changed:',name)
- for name in ('users.json','subscriptions.json','acme','haproxy','xhttp.tar.gz','warp-state.json','argo-state.json'):
+ for name in ('subscriptions.json','acme','haproxy','xhttp.tar.gz','warp-state.json','argo-state.json'):
   if (root/name).exists():print('备份包含 / Includes:',name)
  print('备份可能含私钥和令牌，请勿分享。/ Private keys and tokens may be present. Do not share.')
 
@@ -9700,7 +8882,7 @@ rescue_menu(){
    host=$(rescue_engine address "$host") || return 1
    prompt_read "$(L '公网 Reality TCP 端口 [0=本机端口]：' 'Public Reality TCP port [0=local port]: ')" vp || return 0
    prompt_read "$(L '公网 HY2 UDP 端口 [0=本机端口]：' 'Public HY2 UDP port [0=local port]: ')" hp || return 0
-   warn "$(L '只更新管理员节点导出；不会替服务商创建 NAT。受限用户端口需单独映射，HY2 证书身份保持原值，跳跃将关闭。' 'Updates admin exports only; does not create provider NAT. User ports need separate mappings; HY2 certificate identity is retained and hopping is disabled.')"
+   warn "$(L '只更新管理员节点导出；不会替服务商创建 NAT。HY2 证书身份保持原值，跳跃将关闭。' 'Updates admin exports only; does not create provider NAT. HY2 certificate identity is retained and hopping is disabled.')"
    confirm "$(L '保存 NAT 导出设置？' 'Save NAT export settings?')" || return 0; configuration_apply nat_exports "$host" "${vp:-0}" "${hp:-0}";;
   5) argo_network_settings;;
   6) check_owned || return 1;edge=$(rescue_engine family) || return 1
@@ -9738,8 +8920,8 @@ configuration_guard(){
 }
 configuration_engine(){
  python3 - "$BASE" "$CONF" "$BIN" "$@" <<'PY_CONFIG'
-"""Stage administrator/user inbound edits; preserve route ownership, credentials and usage."""
-import copy,ipaddress,json,os,pathlib,re,secrets,shutil,socket,subprocess,sys,tempfile,uuid
+"""Stage node edits and validate the complete configuration before commit."""
+import copy,ipaddress,json,os,pathlib,re,secrets,socket,subprocess,sys,tempfile,uuid
 base,conf,binary,stage,action,*args=sys.argv[1:];base=pathlib.Path(base);conf=pathlib.Path(conf);stage=pathlib.Path(stage)
 def load(p):
  if p.is_symlink() or p.parent.is_symlink():raise ValueError('Refusing config symlink')
@@ -9760,16 +8942,7 @@ def port(s):
 def write(p,d):
  p.parent.mkdir(parents=True,exist_ok=True,mode=0o700);p.write_text(json.dumps(d,indent=2));p.chmod(0o600)
 generated=[];generated_cert=None
-main=load(conf);meta=load(base/'state.json');original=copy.deepcopy(main);old_meta=copy.deepcopy(meta);paths=[(conf,main,base/'state.json',meta)]
-if (base/'users.json').exists():
- ledger=load(base/'users.json')
- if ledger['owner']!='SKYBYTE user quotas v1':raise ValueError('Invalid user owner')
- for u in ledger['users']:
-  if u.get('deleted'):continue
-  if not re.fullmatch('[0-9a-f]{16}',u['id']):raise ValueError('Invalid user ID')
-  p=base/'users'/u['id'];paths.append((p/'server.json',load(p/'server.json'),p/'state.json',load(p/'state.json')))
-
-
+main=load(conf);meta=load(base/'state.json');original=copy.deepcopy(main);old_meta=copy.deepcopy(meta)
 """Shared managed listener registry; included at build time, no VPS imports."""
 def integrated_xhttp_ports(base):
     from pathlib import Path
@@ -9790,7 +8963,7 @@ def integrated_xhttp_ports(base):
     return ports
 
 
-def managed_reserved_ports(base, conf, *, include_users=True, include_haproxy=True, include_xhttp=True, include_udp=False):
+def managed_reserved_ports(base, conf, *, include_haproxy=True, include_xhttp=True, include_udp=False):
     """Collect reserved (proto, port) or TCP port integers across managed services."""
     from pathlib import Path
     import json, re
@@ -9816,12 +8989,6 @@ def managed_reserved_ports(base, conf, *, include_users=True, include_haproxy=Tr
         for number in integrated_xhttp_ports(base):
             add('tcp', number)
     configs = [Path(conf), base / 'argo-server.json', base / 'warp-gateway.json']
-    if include_users:
-        users = base / 'users'
-        if users.is_symlink():
-            raise ValueError('Unsafe managed users directory')
-        if users.exists():
-            configs += list(users.glob('*/server.json'))
     for path in configs:
         if not path.exists() and not path.is_symlink():
             continue
@@ -9849,10 +9016,7 @@ def managed_reserved_ports(base, conf, *, include_users=True, include_haproxy=Tr
                 add('tcp', rule['port'])
     return reserved
 
-def check_admin_port(value,protocol,adding=False):
- for _,cfg,_,_ in paths[1:]:
-  if any(i['listen_port']==value and (adding or i['type']==protocol) for i in cfg['inbounds']):raise ValueError('Port overlaps an account')
-  if protocol=='vless' and int(cfg.get('experimental',{}).get('clash_api',{}).get('external_controller','127.0.0.1:0').rsplit(':',1)[1])==value:raise ValueError('Port overlaps an account controller')
+def check_admin_port(value,protocol):
  if protocol=='vless':
   if value in integrated_xhttp_ports(base):raise ValueError('TCP port reserved by XHTTP / TCP 端口已被 XHTTP 预留')
   for p in (base/'argo-server.json',base/'warp-gateway.json'):
@@ -9868,19 +9032,18 @@ if action=='ipv6':
   ip=ipaddress.IPv6Address(value)
   if not ip.is_global or ip.is_multicast or ip.ipv4_mapped or ip.is_reserved:raise ValueError('Public native IPv6 required')
   if not main['inbounds']:raise ValueError('No direct node installed / 尚未安装直连节点')
- for _,cfg,_,s in paths:
-  if value=='off':
-   backup=s.pop('ipv6_backup',None)
-   if backup:
-    for i in cfg['inbounds']:i['listen']=backup['previous_listen']
-    s['listen']=backup['previous_listen']
-  else:
-   addresses={i['listen'] for i in cfg['inbounds']}
-   if len(addresses)!=1 or not addresses <= {'::','0.0.0.0'} or any(i.get('ipv6_only') for i in cfg['inbounds']):raise ValueError('Public dual-stack compatible listeners required')
-   previous=s.get('ipv6_backup',{}).get('previous_listen',next(iter(addresses)))
-   if previous not in ('::','0.0.0.0'):raise ValueError('Invalid saved listener')
-   s['ipv6_backup']={'address':str(ip),'previous_listen':previous};s['listen']='::'
-   for i in cfg['inbounds']:i['listen']='::'
+ if value=='off':
+  backup=meta.pop('ipv6_backup',None)
+  if backup:
+   for i in main['inbounds']:i['listen']=backup['previous_listen']
+   meta['listen']=backup['previous_listen']
+ else:
+  addresses={i['listen'] for i in main['inbounds']}
+  if len(addresses)!=1 or not addresses <= {'::','0.0.0.0'} or any(i.get('ipv6_only') for i in main['inbounds']):raise ValueError('Public dual-stack compatible listeners required')
+  previous=meta.get('ipv6_backup',{}).get('previous_listen',next(iter(addresses)))
+  if previous not in ('::','0.0.0.0'):raise ValueError('Invalid saved listener')
+  meta['ipv6_backup']={'address':str(ip),'previous_listen':previous};meta['listen']='::'
+  for i in main['inbounds']:i['listen']='::'
 elif action=='ports':
  vp,hp=map(port,args)
  for inbound in main['inbounds']:
@@ -9896,7 +9059,7 @@ elif action=='ports':
   inbound['listen_port']=value
 elif action=='address':
  value=address(args[0])
- for _,_,_,s in paths:s['ip']=value
+ meta['ip']=value
 elif action=='nat_exports':
  value=address(args[0]);ports=[]
  try:public_ip=ipaddress.ip_address(value)
@@ -9913,18 +9076,15 @@ elif action in ('sni','reality'):
  number=int(args[2]) if action=='reality' else None
  if number is not None and not 1<=number<=65535:raise ValueError('Invalid handshake target port')
  if not any(i['type']=='vless' for i in main['inbounds']):raise ValueError('Reality is not installed')
- for _,cfg,_,s in paths:
-  for i in cfg['inbounds']:
-   if i['type']=='vless':
-    i['tls']['server_name']=value;i['tls']['reality']['handshake']['server']=host;s['sni']=value
-    if number is not None:i['tls']['reality']['handshake']['server_port']=number
+ for i in main['inbounds']:
+  if i['type']=='vless':
+   i['tls']['server_name']=value;i['tls']['reality']['handshake']['server']=host;meta['sni']=value
+   if number is not None:i['tls']['reality']['handshake']['server_port']=number
 elif action=='tls':
  domain,cert,key=args;domain=address(domain);cert=os.path.abspath(cert);key=os.path.abspath(key)
  if 'hysteria2' not in {i['type'] for i in main['inbounds']}:raise ValueError('HY2 is not installed')
- for _,cfg,_,s in paths:
-  for i in cfg['inbounds']:
-   if i['type']=='hysteria2':i['tls'].update(server_name=domain,certificate_path=cert,key_path=key);s.update(domain=domain,cert_path=cert,cert_mode='2')
- # Managed user certificates will be copied from the selected chain on commit.
+ for i in main['inbounds']:
+  if i['type']=='hysteria2':i['tls'].update(server_name=domain,certificate_path=cert,key_path=key);meta.update(domain=domain,cert_path=cert,cert_mode='2')
 elif action in ('add','remove'):
  protocol=args[0]
  if protocol not in ('vless','hysteria2'):raise ValueError('Unsupported protocol')
@@ -9932,11 +9092,11 @@ elif action in ('add','remove'):
  bootstrap=action=='add' and not existing and meta.get('deployment')=='argo-only'
  if action=='remove':
   if protocol not in existing or len(existing)<2:raise ValueError('Cannot remove the final protocol')
-  for _,cfg,_,_ in paths:cfg['inbounds']=[i for i in cfg['inbounds'] if i['type']!=protocol]
+  main['inbounds']=[i for i in main['inbounds'] if i['type']!=protocol]
  else:
   if protocol in existing or (not existing and not bootstrap):raise ValueError('No managed base protocol to extend')
   value=port(args[1])
-  check_admin_port(value,protocol,True)
+  check_admin_port(value,protocol)
   listen=main['inbounds'][0]['listen'] if existing else meta.get('listen','0.0.0.0')
   if bootstrap:
    required=5 if protocol=='vless' else 6 if len(args)>3 and args[3]=='selfsigned' else 7
@@ -9976,31 +9136,19 @@ elif action in ('add','remove'):
    meta.update(domain=domain,cert_path=generated_cert[0] if generated_cert else cert,cert_mode=cert_mode)
    template={'type':'hysteria2','tag':'hy2','listen':listen,'listen_port':value,'users':[{'name':'user1','password':meta['hy2_password']}],'tls':{'enabled':True,'server_name':domain,'certificate_path':cert,'key_path':key}}
   main['inbounds'].append(template)
-  for p,cfg,_,s in paths[1:]:
-   user_listen=cfg['inbounds'][0]['listen']
-   with socket.socket(socket.AF_INET6 if ':' in user_listen else socket.AF_INET,socket.SOCK_STREAM if protocol=='vless' else socket.SOCK_DGRAM) as sock:
-    if protocol=='vless':sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
-    if sock.family==socket.AF_INET6:sock.setsockopt(socket.IPPROTO_IPV6,socket.IPV6_V6ONLY,0)
-    sock.bind((user_listen,cfg['inbounds'][0]['listen_port']))
-   inbound=copy.deepcopy(template);inbound['listen_port']=cfg['inbounds'][0]['listen_port'];inbound['listen']=cfg['inbounds'][0]['listen']
-   inbound['users']=[{'name':p.parent.name,**({'uuid':s['uuid'],'flow':'xtls-rprx-vision'} if protocol=='vless' else {'password':s['hy2_password']})}]
-   if protocol=='vless':s.update(public_key=meta['public_key'],sid=meta['sid'],sni=meta['sni'])
-   else:s.update(domain=domain,cert_path=cert,cert_mode=meta['cert_mode'])
-   cfg['inbounds'].append(inbound)
 elif action=='hy2':
  up,down=int(args[0]),int(args[1]);ignore=args[2]=='true';obfs=args[3]
  if not 0<=up<=100000 or not 0<=down<=100000 or args[2] not in ('true','false') or obfs not in ('none','salamander'):raise ValueError('Invalid HY2 settings')
  if ignore and (up or down):raise ValueError('Bandwidth conflicts with ignore_client_bandwidth')
  if not any(i['type']=='hysteria2' for i in main['inbounds']):raise ValueError('HY2 is not installed')
- for _,cfg,_,s in paths:
-  for i in cfg['inbounds']:
-   if i['type']!='hysteria2':continue
-   i['ignore_client_bandwidth']=ignore
-   for field,v in [('up_mbps',up),('down_mbps',down)]:
-    i.pop(field,None)
-    if v:i[field]=v
-   if obfs=='none':i.pop('obfs',None)
-   else:i.setdefault('obfs',{'type':'salamander','password':secrets.token_urlsafe(24)})
+ for i in main['inbounds']:
+  if i['type']!='hysteria2':continue
+  i['ignore_client_bandwidth']=ignore
+  for field,v in [('up_mbps',up),('down_mbps',down)]:
+   i.pop(field,None)
+   if v:i[field]=v
+  if obfs=='none':i.pop('obfs',None)
+  else:i.setdefault('obfs',{'type':'salamander','password':secrets.token_urlsafe(24)})
 else:raise ValueError('Unknown config edit')
 
 def tls_check(i):
@@ -10020,35 +9168,28 @@ new_hy2=[i['listen_port'] for i in main['inbounds'] if i['type']=='hysteria2']
 keep_hop=old_hy2==new_hy2
 if not keep_hop:meta['hop']=False
 planned=list(generated)
-for n,(p,cfg,mp,s) in enumerate(paths):
- types={i['type'] for i in cfg['inbounds']};s['mode']='0' if not types else '3' if len(types)==2 else '1' if 'vless' in types else '2'
- if not cfg['inbounds'] and not (p==conf and s.get('deployment')=='argo-only'):raise ValueError('Account would have no protocol')
- # Persist own private certificate copies for quota-managed accounts.
- for i in cfg['inbounds']:
-  if i['type']=='hysteria2':tls_check(i)
-  if i['type']=='hysteria2' and p!=conf:
-   for field,filename in [('certificate_path','certificate.crt'),('key_path','private.key')]:
-    src=pathlib.Path(i['tls'][field]);dest=p.parent/filename
-    staged=stage/(str(n)+'-'+filename);shutil.copyfile(src,staged);staged.chmod(0o600);planned.append([str(staged),str(dest)])
-    i['tls'][field]=str(staged)
-   s.update(cert_path=str(p.parent/'certificate.crt'),managed_certificates=[str(p.parent/'certificate.crt'),str(p.parent/'private.key')])
- candidate=stage/(str(n)+'-config.json');write(candidate,cfg)
- result=subprocess.run([binary,'check','-c',str(candidate)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=30)
- if result.returncode:raise ValueError('Candidate configuration failed validation')
- if p==conf and generated_cert:
-  for i in cfg['inbounds']:
-   if i['type']=='hysteria2':i['tls'].update(certificate_path=generated_cert[0],key_path=generated_cert[1])
- if p!=conf:
-  for i in cfg['inbounds']:
-   if i['type']=='hysteria2':i['tls'].update(certificate_path=str(p.parent/'certificate.crt'),key_path=str(p.parent/'private.key'))
- write(candidate,cfg);planned.append([str(candidate),str(p)])
- sm=stage/(str(n)+'-state.json');write(sm,s);planned.append([str(sm),str(mp)])
+types={i['type'] for i in main['inbounds']}
+meta['mode']='0' if not types else '3' if len(types)==2 else '1' if 'vless' in types else '2'
+if not types and meta.get('deployment')!='argo-only':raise ValueError('Cannot remove the final protocol')
+for i in main['inbounds']:
+ if i['type']=='hysteria2':tls_check(i)
+candidate=stage/'0-config.json'
+write(candidate,main)
+result=subprocess.run([binary,'check','-c',str(candidate)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=30)
+if result.returncode:raise ValueError('Candidate configuration failed validation')
+if generated_cert:
+ for i in main['inbounds']:
+  if i['type']=='hysteria2':i['tls'].update(certificate_path=generated_cert[0],key_path=generated_cert[1])
+ write(candidate,main)
+sm=stage/'0-state.json'
+write(sm,meta)
+planned.extend([[str(candidate),str(conf)],[str(sm),str(base/'state.json')]])
 write(stage/'plan.json',planned)
 if keep_hop:write(stage/'keep-hopping',True)
 PY_CONFIG
 }
 configuration_apply(){
- configuration_guard && users_guard && warp_guard && argo_guard && hop_guard || return 1
+ configuration_guard && warp_guard && argo_guard && hop_guard || return 1
  if [[ $1 == add && ${2:-} == vless ]];then
   local bind_family current_mode
   current_mode=$(protocol_mode) || return 1
@@ -10056,7 +9197,7 @@ configuration_apply(){
   bind_family=$(state listen);bind_family=${bind_family:-0.0.0.0}
   reality_install_check "$4" "$3" "$bind_family" || return 1
  fi
- local stage snap admin=false users=false argo=false hop_active=false first_admin=false ports_opened=false rules rule hop_was_active=false hop_was_enabled=false ufw_info=''
+ local stage snap admin=false argo=false hop_active=false first_admin=false ports_opened=false rules rule hop_was_active=false hop_was_enabled=false ufw_info=''
  if python3 - "$CONF" "$META" <<'PY_INITIAL_ADMIN'
 import json,sys
 c=json.load(open(sys.argv[1]));s=json.load(open(sys.argv[2]));sys.exit(0 if not c.get('inbounds') and s.get('deployment')=='argo-only' else 1)
@@ -10087,15 +9228,13 @@ PY_CHANGED_PORTS
   done <<< "$rules"
  fi
  if systemctl is-active --quiet sing-box.service;then admin=true;fi
- if [[ -f $BASE/users.json ]] && systemctl is-active --quiet skybyte-users.service;then users=true;users_stop || { rm -rf "$stage";return 1; };fi
  if [[ -f $BASE/argo-state.json ]] && systemctl is-active --quiet skybyte-argo-node.service;then argo=true;fi
  if [[ ! -f $stage/keep-hopping && $(state hop) == True ]];then
   hop_active=true
   if systemctl is-active --quiet singbox-v2-hop.service;then hop_was_active=true;fi
   if systemctl is-enabled --quiet singbox-v2-hop.service;then hop_was_enabled=true;fi
  fi
- if ! configuration_commit "$stage" "$1" || { [[ $hop_active == true ]] && ! hop_disable; } || ! configuration_resume "$first_admin" "$admin" "$argo" "$users" || { [[ $1 == ipv6 && ${2:-} != off && $admin == true ]] && ! ipv6_engine ready; } || ! configuration_export_all;then
-  [[ $users != true ]] || users_stop || :
+ if ! configuration_commit "$stage" "$1" || { [[ $hop_active == true ]] && ! hop_disable; } || ! configuration_resume "$first_admin" "$admin" "$argo" || { [[ $1 == ipv6 && ${2:-} != off && $admin == true ]] && ! ipv6_engine ready; } || ! configuration_export_all;then
   [[ $first_admin != true ]] || systemctl disable --now sing-box.service || :
   configuration_rollback "$stage" || :
   if [[ $hop_active == true ]];then
@@ -10103,7 +9242,7 @@ PY_CHANGED_PORTS
    [[ $hop_was_active != true ]] || systemctl start singbox-v2-hop.service || :
   fi
   [[ $first_admin != true ]] || admin=false
-  warp_resume "$admin" "$argo" "$users" || :
+  warp_resume "$admin" "$argo" || :
   if [[ $ports_opened == true ]];then warn "$(L '新端口的 UFW 放行规则保留，请在防火墙菜单核对。' 'New UFW allow rules are retained; review them in the firewall menu.')";fi
   rm -rf "$stage";err "$(L '配置修改失败，已尝试恢复原配置' 'Configuration edit failed; original config restoration attempted')";return 1
  fi
@@ -10116,7 +9255,6 @@ PY_CHANGED_PORTS
 }
 configuration_export_all(){
  exports >/dev/null || return 1
- if [[ -f $BASE/users.json ]];then users_engine export_all | while IFS= read -r id;do users_export "$id" >/dev/null || return 1;done || return 1;fi
 }
 configuration_commit(){
  python3 - "$1" "${2:-}" <<'PY_CONFIG_COMMIT'
@@ -10153,12 +9291,12 @@ for source,value,exists in json.loads((pathlib.Path(sys.argv[1])/'rollback.json'
 PY_CONFIG_ROLLBACK
 }
 configuration_resume(){
- local first_admin=$1 admin=$2 argo=$3 users=$4
+ local first_admin=$1 admin=$2 argo=$3
  if [[ $first_admin == true ]];then
-  setup_service && systemctl enable --now sing-box.service || return 1
-  admin=true
+  setup_service && systemctl enable --now sing-box.service && service_healthy || return 1
+  admin=false
  fi
- warp_resume "$admin" "$argo" "$users"
+ warp_resume "$admin" "$argo"
 }
 edit_node_ports(){
  configuration_guard || return 1
@@ -10192,7 +9330,7 @@ PY_NODE_PORTS
  if [[ $vp == "$old_vp" && $hp == "$old_hp" ]];then say '端口未变更。' 'Ports unchanged.';return 0;fi
  [[ $old_vp == 0 ]] || say "Reality TCP：$old_vp → $vp" "Reality TCP: $old_vp → $vp"
  [[ $old_hp == 0 ]] || say "HY2 UDP：$old_hp → $hp" "HY2 UDP: $old_hp → $hp"
- warn "$(L '保留 UUID、密钥、握手网站和用户端口；运行中的主节点会短暂重载。已启用 UFW 时自动放行新端口，云安全组需自行放行。' 'Keeps UUIDs, keys, handshake sites and account ports. Running administrator nodes briefly reload. Active UFW allows new ports; provider firewall rules require your action.')"
+ warn "$(L '保留 UUID、密钥、握手网站；运行中的主节点会短暂重载。已启用 UFW 时自动放行新端口，云安全组需自行放行。' 'Keeps UUIDs, keys and handshake sites. Running administrator nodes briefly reload. Active UFW allows new ports; provider firewall rules require your action.')"
  if [[ $hp != "$old_hp" && $(state hop) == True ]];then warn "$(L '修改 HY2 端口会停用当前端口跳跃；需要时请重新开启。' 'Changing the HY2 port disables current port hopping; re-enable it if needed.')";fi
  confirm "$(L '应用以上端口变更？' 'Apply these port changes?')" || { say '已取消，端口未变更。' 'Cancelled; ports unchanged.';return 0; }
  [[ $old_vp != 0 ]] || vp=443
@@ -10235,7 +9373,7 @@ node_settings(){
 2. Hysteria2' '1. Reality + Vision
 2. Hysteria2';prompt_read '> ' protocol || return 0
    case $protocol in 1) protocol=vless;;2) protocol=hysteria2;;*) return 1;;esac
-   if [[ $choice == 5 ]];then confirm "$(L '移除所选协议，保留另一协议与用户额度？' 'Remove selected protocol, retaining the other and account quotas?')" || return 0; configuration_apply remove "$protocol";return;fi
+   if [[ $choice == 5 ]];then confirm "$(L '移除所选协议，保留另一协议？' 'Remove selected protocol, retaining the other?')" || return 0; configuration_apply remove "$protocol";return;fi
    if [[ $(python3 - "$CONF" "$META" <<'PY_INITIAL_NODE'
 import json,sys
 c=json.load(open(sys.argv[1]));s=json.load(open(sys.argv[2]));print('yes' if not c.get('inbounds') and s.get('deployment')=='argo-only' else 'no')
@@ -10276,7 +9414,7 @@ PY_INITIAL_NODE
     prompt_read 'TLS fullchain: ' cert || return 0;prompt_read 'TLS private key: ' key || return 0
     validate_certificate "$cert" "$key" "$domain" || return 1
     if [[ $bootstrap == true ]];then confirm "$(L '添加 HY2 并保留独立 Argo 隧道？' 'Add HY2 and retain the separate Argo tunnel?')" || return 0; configuration_apply add hysteria2 "$value" "$domain" "$cert" "$key" "$public" "$listen"
-    else confirm "$(L '追加 HY2，沿用证书并保留用户用量？' 'Add HY2 with this certificate, retaining account usage?')" || return 0; configuration_apply add hysteria2 "$value" "$domain" "$cert" "$key";fi
+    else confirm "$(L '追加 HY2，沿用证书？' 'Add HY2 with this certificate?')" || return 0; configuration_apply add hysteria2 "$value" "$domain" "$cert" "$key";fi
    fi;;
   6) prompt_read "$(L '上行 Mbps [0=自动]：' 'Upload Mbps [0=auto]: ')" up || return 0;prompt_read "$(L '下行 Mbps [0=自动]：' 'Download Mbps [0=auto]: ')" down || return 0
    prompt_options '1. 按带宽设置
@@ -10287,16 +9425,16 @@ PY_INITIAL_NODE
 2. Salamander' '1. No obfuscation
 2. Salamander';prompt_read '> ' obfs || return 0
    case ${obfs:-1} in 1) obfs=none;;2) obfs=salamander;;*) return 1;;esac
-   warn "$(L '混淆改动需重新导入客户端；此处不是每人跨协议硬限速。' 'Obfuscation changes require re-import; these are not cross-protocol per-account hard rate caps.')"
+   warn "$(L '混淆改动需重新导入客户端。' 'Obfuscation changes require re-import.')"
    confirm "$(L '应用 HY2 参数？' 'Apply HY2 options?')" || return 0; configuration_apply hy2 "${up:-0}" "${down:-0}" "$ignore" "$obfs";;
   7) prompt_read "$(L '证书名称：' 'Certificate identity: ')" domain || return 0;prompt_read 'TLS fullchain: ' cert || return 0;prompt_read 'TLS private key: ' key || return 0
    validate_certificate "$cert" "$key" "$domain" || return 1
-   confirm "$(L '替换 HY2 使用的证书路径并同步用户节点？' 'Change HY2 certificate paths and sync account nodes?')" || return 0; configuration_apply tls "$domain" "$cert" "$key";;
+   confirm "$(L '替换 HY2 使用的证书路径？' 'Change HY2 certificate paths?')" || return 0; configuration_apply tls "$domain" "$cert" "$key";;
   0) return 0;;*) return 1;;
  esac
 }
 managed_listener_rules(){
- users_guard && online_guard && haproxy_guard && acme_guard || return 1
+ online_guard && haproxy_guard && acme_guard || return 1
  python3 - "$BASE" "$CONF" <<'PY_MANAGED_LISTENERS'
 """Public managed listener inventory for firewall setup and auditing."""
 """Shared managed listener registry; included at build time, no VPS imports."""
@@ -10319,7 +9457,7 @@ def integrated_xhttp_ports(base):
     return ports
 
 
-def managed_reserved_ports(base, conf, *, include_users=True, include_haproxy=True, include_xhttp=True, include_udp=False):
+def managed_reserved_ports(base, conf, *, include_haproxy=True, include_xhttp=True, include_udp=False):
     """Collect reserved (proto, port) or TCP port integers across managed services."""
     from pathlib import Path
     import json, re
@@ -10345,12 +9483,6 @@ def managed_reserved_ports(base, conf, *, include_users=True, include_haproxy=Tr
         for number in integrated_xhttp_ports(base):
             add('tcp', number)
     configs = [Path(conf), base / 'argo-server.json', base / 'warp-gateway.json']
-    if include_users:
-        users = base / 'users'
-        if users.is_symlink():
-            raise ValueError('Unsafe managed users directory')
-        if users.exists():
-            configs += list(users.glob('*/server.json'))
     for path in configs:
         if not path.exists() and not path.is_symlink():
             continue
@@ -10381,7 +9513,7 @@ def managed_reserved_ports(base, conf, *, include_users=True, include_haproxy=Tr
 def managed_public_ports(base, conf):
     """Enumerate configured public node/services, including stopped reservations."""
     from pathlib import Path
-    import json,re
+    import json
     base=Path(base);result=set()
     if base.is_symlink():raise ValueError('Unsafe managed base')
     def read(path):
@@ -10396,14 +9528,6 @@ def managed_public_ports(base, conf):
             if node.get('type') not in ('vless','hysteria2'):raise ValueError('Unknown managed inbound')
             add('udp' if node['type']=='hysteria2' else 'tcp',node['listen_port'])
     if (base/'state.json').is_file() and (Path(conf).exists() or Path(conf).is_symlink()):inbounds(Path(conf))
-    ledger=base/'users.json'
-    if ledger.exists() or ledger.is_symlink():
-        data=read(ledger)
-        if data.get('owner')!='SKYBYTE user quotas v1' or data.get('schema')!=1:raise ValueError('Invalid user owner')
-        for user in data['users']:
-            if user.get('deleted'):continue
-            if not re.fullmatch('[0-9a-f]{16}',user['id']):raise ValueError('Invalid user ID')
-            inbounds(base/'users'/user['id']/'server.json')
     subscription=base/'subscriptions.json'
     if subscription.exists() or subscription.is_symlink():
         data=read(subscription)
@@ -10716,29 +9840,18 @@ def ipv6_bind_check(listeners):
             probe.bind(('::', item['port']))
 
 
-def ipv6_listeners(project, root, conf=None, users=True):
+def ipv6_listeners(project, root, conf=None):
     root = pathlib.Path(root)
-    state = json.loads((root / 'state.json').read_text())
     if project == 'xray':
+        state = json.loads((root / 'state.json').read_text())
         return [{'listen': n['listen'], 'port': n['port'], 'protocol': 'tcp'}
                 for n in state['nodes'].values() if not n.get('cdn')]
-    configs = [pathlib.Path(conf)]
-    ledger = root / 'users.json'
-    if users and ledger.exists():
-        for user in json.loads(ledger.read_text())['users']:
-            if not user.get('deleted'):
-                identity = user['id']
-                import re
-                if not re.fullmatch('[0-9a-f]{16}', identity):
-                    raise ValueError('Invalid managed user ID')
-                configs.append(root / 'users' / identity / 'server.json')
     listeners = []
-    for filename in configs:
-        for inbound in json.loads(filename.read_text())['inbounds']:
-            if inbound['type'] in ('vless', 'hysteria2'):
-                listeners.append({'listen': inbound['listen'], 'port': inbound['listen_port'],
-                                  'protocol': 'udp' if inbound['type'] == 'hysteria2' else 'tcp',
-                                  'ipv6_only': inbound.get('ipv6_only', False)})
+    for inbound in json.loads(pathlib.Path(conf).read_text())['inbounds']:
+        if inbound['type'] in ('vless', 'hysteria2'):
+            listeners.append({'listen': inbound['listen'], 'port': inbound['listen_port'],
+                              'protocol': 'udp' if inbound['type'] == 'hysteria2' else 'tcp',
+                              'ipv6_only': inbound.get('ipv6_only', False)})
     return listeners
 
 
@@ -10782,12 +9895,12 @@ def ipv6_cli(project, root, conf, action, value=''):
         ipv6_bind_check(listeners)
         ipv6_firewall()
     elif action == 'ready':
-        ipv6_ready(ipv6_listeners(project, root, conf, users=False))
+        ipv6_ready(ipv6_listeners(project, root, conf))
     elif action == 'ready-install':
         number = int(value)
         if not 1 <= number <= 65535:
             raise ValueError('Invalid IPv6 listener port')
-        listeners = [item for item in ipv6_listeners(project, root, conf, users=False)
+        listeners = [item for item in ipv6_listeners(project, root, conf)
                      if item['listen'] == '::' and item['port'] == number]
         if not listeners:
             raise ValueError('New IPv6 listener missing')
@@ -10871,7 +9984,7 @@ ipv6_menu(){
   [[ ${1:-} != --menu ]] || return 0
   prompt_read '> ' choice || return 0
  else choice=$1;fi
- configuration_guard && users_guard || return 1
+ configuration_guard || return 1
  case $choice in
   1) report_output ipv6_engine status;;
   2)
@@ -10881,7 +9994,7 @@ ipv6_menu(){
    prompt_read "$(L '备用 IPv6（回车使用第一个）：' 'Backup IPv6 (Enter uses first): ')" selected || return 0
    selected=${selected:-${candidates%%$'\n'*}}
    ipv6_engine check "$selected" || return 1
-   warn "$(L '保留原地址、UUID、密钥、端口和 SNI，主节点及受限用户节点启用双栈并额外导出 IPv6 备用节点；Argo 保持不变。客户端网络必须支持 IPv6，请放行云防火墙的实际 IPv6 TCP/UDP 端口。节点参数及链接保存在当前 VPS，请勿公开。' 'Keeps original addresses, UUIDs, keys, ports and SNI. Administrator and quota-managed nodes gain dual-stack IPv6 backups; Argo is preserved. Client IPv6 and provider IPv6 TCP/UDP rules are required. Exports remain private on this VPS.')"
+   warn "$(L '保留原地址、UUID、密钥、端口和 SNI，主节点启用双栈并额外导出 IPv6 备用节点；Argo 保持不变。客户端网络必须支持 IPv6，请放行云防火墙的实际 IPv6 TCP/UDP 端口。节点参数及链接保存在当前 VPS，请勿公开。' 'Keeps original addresses, UUIDs, keys, ports and SNI. Main nodes gain dual-stack IPv6 backups; Argo is preserved. Client IPv6 and provider IPv6 TCP/UDP rules are required. Exports remain private on this VPS.')"
    confirm "$(L '启用 IPv6 备用入口并重载正在运行的节点？' 'Enable IPv6 backup and reload running nodes?')" || return 0
    configuration_apply ipv6 "$selected" || return 1
    report_output ipv6_engine status
@@ -10971,7 +10084,7 @@ acme_use_hy2(){
  if ! protocol_port hysteria2 >/dev/null 2>&1;then say 'HY2 尚未安装；可在添加 HY2 或在线订阅时使用此证书。' 'HY2 is not installed; use this certificate when adding HY2 or online subscriptions.';return 0;fi
  local domain
  domain=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["domain"])' "$BASE/acme-state.json") || return 1
- if confirm "$(L '将托管证书用于 HY2，保留密码和用量？' 'Use managed certificate for HY2, preserving passwords and usage?')";then
+ if confirm "$(L '将托管证书用于 HY2，保留密码？' 'Use managed certificate for HY2, preserving passwords?')";then
   configuration_apply tls "$domain" "$BASE/acme/config/live/skybyte/fullchain.pem" "$BASE/acme/config/live/skybyte/privkey.pem" || return 1
   certificate_record "$(openssl x509 -in "$BASE/acme/config/live/skybyte/fullchain.pem" -noout -fingerprint -sha256)"
  fi
@@ -10988,8 +10101,8 @@ acme_renew(){
  if [[ -f $BASE/subscriptions.json ]];then online_reload || return 1;fi
 }
 acme_timer(){
- acme_guard && users_guard setup && [[ -f $BASE/acme-state.json ]] || return 1
- [[ $SCRIPT_PATH -ef $MANAGER_BIN ]] || command install -m 700 "$SCRIPT_PATH" "$MANAGER_BIN" || return 1
+ acme_guard && [[ -f $BASE/acme-state.json ]] || return 1
+ install_service_manager || return 1
  cat > "$SYSTEMD_DIR/skybyte-acme.service" <<UNIT
 [Unit]
 Description=SKYBYTE managed ACME renewal
@@ -11055,7 +10168,7 @@ online_engine(){
  [[ ${1:-} != serve ]] || command=(exec python3)
  "${command[@]}" - "$BASE" "$MANAGER_BIN" "$@" <<'PY_ONLINE'
 """Private token subscriptions served over TLS. Never expose server configs or controller keys."""
-import hmac,http.server,json,os,pathlib,re,secrets,socket,socketserver,ssl,subprocess,sys,tempfile,threading,time,urllib.parse
+import hmac,http.server,json,os,pathlib,re,secrets,socket,socketserver,ssl,stat,subprocess,sys,tempfile,threading,time,urllib.parse
 OWNER='SKYBYTE HTTPS subscriptions v1'
 FORMATS={'shadowrocket':'shadowrocket-native-subscription.txt','v2rayn':'v2rayn-subscription.txt','clash':'clash-verge.yaml','singbox':'sing-box-client.json'}
 
@@ -11070,61 +10183,45 @@ def atomic(p,d):
 
 def read(base):
  p=pathlib.Path(base)/'subscriptions.json'
- if p.is_symlink():raise ValueError('Subscription state symlink')
+ if p.parent.is_symlink() or p.is_symlink() or not p.is_file() or p.stat().st_size>1048576:raise ValueError('Unsafe subscription settings')
  d=json.loads(p.read_text())
  if d.get('owner')!=OWNER or d.get('schema')!=1 or type(d['port']) is not int or not 1024<=d['port']<=65535:raise ValueError('Invalid subscription settings')
  if len(d['host'])>253 or not re.fullmatch(r'(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}',d['host']):raise ValueError('Invalid subscription hostname')
- if not isinstance(d['tokens'],dict):raise ValueError('Invalid token ledger')
- for uid,token in d['tokens'].items():
-  if not re.fullmatch('[0-9a-f]{16}',uid) or token is not None and not re.fullmatch('[A-Za-z0-9_-]{43}',token):raise ValueError('Invalid subscription token')
+ # A legacy token map must never authorize a main-node export.
+ if 'tokens' in d:
+  if 'node_token' in d or not isinstance(d['tokens'],dict):raise ValueError('Ambiguous subscription settings')
+  del d['tokens']
+  d['node_token']=None
+ token=d['node_token']
+ if token is not None and (not isinstance(token,str) or not re.fullmatch('[A-Za-z0-9_-]{43}',token)):raise ValueError('Invalid subscription token')
  return d
 
-def user(base,uid):
- path=pathlib.Path(base)/'users.json'
- if path.is_symlink() or (path.parent/'users').is_symlink():raise ValueError('User ledger symlink')
- d=json.loads(path.read_text())
- if d.get('owner')!='SKYBYTE user quotas v1' or d.get('schema')!=1:raise ValueError('Invalid user ledger')
- u=next((u for u in d['users'] if u['id']==uid and not u.get('deleted')),None)
- if u is None:raise ValueError('Account not found')
- return d,u
-
 def authorize(base,token):
- d=read(base);uid=next((uid for uid,value in d['tokens'].items() if value and hmac.compare_digest(value,token)),None)
- if uid is None:return None
- ledger,u=user(base,uid)
- if not ledger.get('supervisor_enabled',True) or not u['enabled'] or u.get('metering_blocked') or u['expires_at']<=time.time() or u['upload']+u['download']>=u['quota_bytes']:return None
- return uid,u
+ current=read(base)['node_token']
+ return bool(current and hmac.compare_digest(current,token))
 
-def links(d,uid):
- token=d['tokens'].get(uid)
+def links(d):
+ token=d['node_token']
  if not token:raise ValueError('Subscription revoked or not issued')
  return {kind:'https://'+d['host']+(':'+str(d['port']) if d['port']!=443 else '')+'/s/'+token+'/'+kind for kind in FORMATS}
 
 def handler(base,manager,exporter=None):
  base=pathlib.Path(base)
- locks_guard=threading.Lock();uid_locks={}
- def uid_lock(uid):
-  with locks_guard:
-   lock=uid_locks.get(uid)
-   if lock is None:lock=threading.Lock();uid_locks[uid]=lock
-   return lock
- def export_fresh(uid):
-  user_dir=base/'users'/uid
-  sources=[base/'state.json',base/'users.json',user_dir/'server.json',pathlib.Path('/etc/sing-box/config.json'),base/'argo-state.json']
-  latest_src=0
-  for src in sources:
-   if src.is_symlink():return False
-   if src.is_file():latest_src=max(latest_src,src.stat().st_mtime_ns)
-  if latest_src==0:return False
+ export_lock=threading.Lock()
+ def export_fresh():
+  sources=[base/'state.json',pathlib.Path('/etc/sing-box/config.json')]
+  if (base/'argo-state.json').exists() or (base/'argo-state.json').is_symlink():
+   sources.extend([base/'argo-state.json',base/'argo-server.json'])
+  if any(p.is_symlink() or not p.is_file() for p in sources):return False
+  latest=max(p.stat().st_mtime_ns for p in sources)
   for name in FORMATS.values():
-   target=user_dir/name
-   if target.is_symlink() or not target.is_file() or target.stat().st_mtime_ns<latest_src:return False
+   target=base/name
+   if target.is_symlink() or not target.is_file() or target.stat().st_mtime_ns<latest:return False
   return True
- def export(uid):
-  with uid_lock(uid):
-   if export_fresh(uid):return
-   r=subprocess.run(['/bin/bash',str(manager),'--subscription-export',uid],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=20)
-   if r.returncode:raise ValueError('Export generation failed')
+ def export():
+  with export_lock:
+   if export_fresh():return
+   subprocess.run(['/bin/bash',str(manager),'--subscription-export'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=20,check=True)
  export=exporter or export
  class Handler(http.server.BaseHTTPRequestHandler):
   protocol_version='HTTP/1.1';server_version='SKYBYTE';sys_version=''
@@ -11144,29 +10241,31 @@ def handler(base,manager,exporter=None):
    try:
     path=urllib.parse.urlsplit(self.path)
     match=re.fullmatch(r'/s/([A-Za-z0-9_-]{43})/(shadowrocket|v2rayn|clash|singbox)',path.path)
-    if not match or path.query or path.fragment:return self.reply(404)
-    token,kind=match.groups();auth=authorize(base,token)
-    if not auth:return self.reply(404)
-    uid,_=auth
-    if not self.server.allow(self.client_address[0],uid):return self.reply(429)
-    if self.command!='HEAD':export(uid)
-    auth=authorize(base,token)
-    if not auth or auth[0]!=uid:return self.reply(404)
-    _,u=auth;p=base/'users'/uid/FORMATS[kind]
-    if p.is_symlink() or p.parent.is_symlink() or not p.is_file():return self.reply(503)
-    if p.stat().st_size>8*1024*1024:return self.reply(503)
-    payload=p.read_bytes()
+    if not match or self.path!=path.path or path.query or path.fragment:return self.reply(404)
+    token,kind=match.groups()
+    if not authorize(base,token):return self.reply(404)
+    if not self.server.allow():return self.reply(429)
+    export()
+    p=base/FORMATS[kind]
+    if base.is_symlink():return self.reply(503)
+    # Validate and read the same descriptor across atomic file replacements.
+    limit=8*1024*1024
+    with os.fdopen(os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as source:
+     info=os.fstat(source.fileno())
+     if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or not 0<info.st_size<=limit:return self.reply(503)
+     payload=source.read(limit+1)
+     if len(payload)!=info.st_size:return self.reply(503)
+    if not authorize(base,token):return self.reply(404)
     headers={'Content-Type':'application/json' if kind=='singbox' else 'text/yaml; charset=utf-8' if kind=='clash' else 'text/plain; charset=utf-8',
-             'subscription-userinfo':'upload='+str(u['upload'])+'; download='+str(u['download'])+'; total='+str(u['quota_bytes'])+'; expire='+str(u['expires_at']),
              'X-Content-Type-Options':'nosniff','Content-Disposition':'attachment; filename="'+FORMATS[kind]+'"'}
     self.reply(200,payload,headers)
-   except (ValueError,KeyError,OSError,subprocess.SubprocessError):self.reply(503)
+   except (ValueError,KeyError,TypeError,OSError,subprocess.SubprocessError):self.reply(503)
  return Handler
 
 class Server(socketserver.ThreadingMixIn,http.server.HTTPServer):
  daemon_threads=True;allow_reuse_address=True
  def __init__(self,*args,**kwargs):
-  self.slots=threading.BoundedSemaphore(16);self.rate_lock=threading.Lock();self.rates={};super().__init__(*args,**kwargs)
+  self.slots=threading.BoundedSemaphore(16);self.rate_lock=threading.Lock();self.window=time.monotonic();self.count=0;super().__init__(*args,**kwargs)
  def process_request(self,request,address):
   if not self.slots.acquire(blocking=False):self.shutdown_request(request);return
   try:super().process_request(request,address)
@@ -11175,14 +10274,14 @@ class Server(socketserver.ThreadingMixIn,http.server.HTTPServer):
   try:super().process_request_thread(request,address)
   finally:self.slots.release()
  def handle_error(self,*_):pass
- def allow(self,ip,identity=None):
-  # Only authenticated account identities enter this table in the HTTP handler.
-  ip="account:"+identity if identity is not None else ip
+ def allow(self):
+  # One token, one shared limit across formats and source addresses.
   with self.rate_lock:
    now=time.monotonic()
-   self.rates={k:v for k,v in self.rates.items() if now-v[0]<60}
-   if ip not in self.rates and len(self.rates)>=1024:return False
-   start,count=self.rates.get(ip,(now,0));self.rates[ip]=(start,count+1);return count<60
+   if now-self.window>=60:self.window,self.count=now,0
+   if self.count>=60:return False
+   self.count+=1
+   return True
  def get_request(self):
   request,address=self.socket.accept();request.settimeout(10)
   try:return (self.context.wrap_socket(request,server_side=True,do_handshake_on_connect=False),address) if hasattr(self,'context') else (request,address)
@@ -11206,15 +10305,18 @@ if __name__=='__main__':
   if p.exists():read(base)
  elif action=='init':
   if p.exists() or p.is_symlink():raise ValueError('Subscription settings already exist')
-  host,port,cert,key=args;d={'owner':OWNER,'schema':1,'host':host,'port':int(port),'cert':cert,'key':key,'tokens':{}};atomic(p,d)
+  host,port,cert,key=args;d={'owner':OWNER,'schema':1,'host':host,'port':int(port),'cert':cert,'key':key,'node_token':None};atomic(p,d)
   try:read(base)
   except BaseException:p.unlink();raise
  elif action in ('issue','revoke','links'):
-  d=read(base);uid=args[0];user(base,uid)
-  if action=='issue':d['tokens'][uid]=secrets.token_urlsafe(32);atomic(p,d)
-  elif action=='revoke':d['tokens'][uid]=None;atomic(p,d)
+  if args:raise ValueError('Unexpected token arguments')
+  d=read(base)
+  if action in ('issue','revoke'):
+   d['node_token']=secrets.token_urlsafe(32) if action=='issue' else None
+   atomic(p,d)
   if action!='revoke':
-   for kind,url in links(d,uid).items():print(kind+'\n'+url+'\n'+'-'*64)
+   if not d['node_token']:sys.exit('请先签发主节点 Token / Issue a main node token first')
+   for kind,url in links(d).items():print(kind+'\n'+url+'\n'+'-'*64)
  else:raise ValueError('Unknown subscription operation')
 PY_ONLINE
 }
@@ -11224,12 +10326,13 @@ online_guard(){
  if [[ -e $unit || -L $unit ]];then
   [[ ! -L $unit ]] && grep -Fxq 'Description=SKYBYTE managed HTTPS subscriptions' "$unit" && grep -Fxq "ExecStart=/bin/bash $MANAGER_BIN --subscription-serve" "$unit" || return 1
  fi
- online_engine guard
+ [[ -e $BASE/subscriptions.json ]] || return 0
+ [[ -f $BASE/subscriptions.json ]] && online_engine guard
 }
 online_setup(){
- check_owned && users_guard setup && online_guard || return 1
+ check_owned && online_guard || return 1
  local host port cert key
- [[ ! -e $BASE/subscriptions.json ]] || { err "$(L '订阅服务已配置，请使用状态、重载或停用' 'Subscription service configured; use status/reload/disable')";return 1; }
+ [[ ! -e $BASE/subscriptions.json && ! -e $SYSTEMD_DIR/skybyte-subscriptions.service ]] || { err "$(L '订阅服务已配置，请使用状态、重载或停用' 'Subscription service configured; use status/reload/disable')";return 1; }
  prompt_read "$(L '订阅域名（DNS指向本机）：' 'Subscription hostname (DNS points here): ')" host || return 0
  prompt_read "$(L 'HTTPS 端口 [8443]：' 'HTTPS port [8443]: ')" port || return 0;port=${port:-8443}
  valid_port "$port" && ((10#$port>=1024)) || return 1
@@ -11243,8 +10346,8 @@ online_setup(){
   err "$(L '在线订阅需要客户端信任的域名证书；请先申请 ACME，拒绝默认使用自签名' 'Online subscriptions require a client-trusted domain certificate; issue ACME first; self-signed is not used by default')";return 1
  fi
  online_chain_check "$cert" || { err "$(L '证书链未通过系统信任验证' 'Certificate chain did not pass system trust validation')";return 1; }
- confirm "$(L '开启公开 HTTPS 服务，仅通过独立 Token 返回个人客户端配置？' 'Enable public HTTPS delivery of personal client configs through independent tokens?')" || return 0
- [[ $SCRIPT_PATH -ef $MANAGER_BIN ]] || command install -m 700 "$SCRIPT_PATH" "$MANAGER_BIN" || return 1
+ confirm "$(L '开启 HTTPS 订阅服务？签发 Token 后，持有链接即可下载主节点配置。' 'Enable HTTPS subscriptions? Once issued, links grant access to main node client configs.')" || return 0
+ install_service_manager || return 1
  online_engine init "$host" "$port" "$cert" "$key" || return 1
  cat > "$SYSTEMD_DIR/skybyte-subscriptions.service" <<UNIT
 [Unit]
@@ -11267,7 +10370,7 @@ UNIT
  fi
  if command -v ufw >/dev/null && LC_ALL=C ufw status | grep -q '^Status: active';then ufw allow "$port/tcp" || return 1;fi
  say "请在云防火墙放行 TCP ${port}。" "Allow TCP $port in the provider firewall."
- ok "$(L 'HTTPS 订阅服务已开启；在用户菜单签发个人订阅' 'HTTPS subscriptions enabled; issue personal links in user management')"
+ ok "$(L 'HTTPS 订阅服务已开启；在本菜单选 6 签发订阅链接' 'HTTPS subscriptions enabled; choose 6 here to issue links')"
 }
 online_reload(){
  online_guard || return 1
@@ -11294,25 +10397,42 @@ PY_SUB_OWNED_CERT
  fi
  rm -f "$BASE/subscriptions.json"
 }
-online_user(){
- users_guard && online_guard || return 1
+# A standalone script can be newer than the installed systemd helper.
+online_sync_helper(){
+ manager_binary_guard || return 1
+ if [[ -f $MANAGER_BIN ]] && cmp -s "$SCRIPT_PATH" "$MANAGER_BIN";then return 0;fi
+ install_service_manager || return 1
+ if systemctl is-active --quiet skybyte-subscriptions.service;then
+  systemctl restart skybyte-subscriptions.service && systemctl is-active --quiet skybyte-subscriptions.service || return 1
+ fi
+}
+online_token(){
+ online_guard || return 1
  [[ -f $BASE/subscriptions.json ]] || { err "$(L '请先在节点与订阅菜单配置 HTTPS 服务' 'Configure HTTPS delivery in Nodes/subscriptions first')";return 1; }
- local id choice
- users_engine list;prompt_read "$(L '用户 ID：' 'Account ID: ')" id || return 0
- prompt_options '1. 签发 / 重置独立 Token
-2. 查看个人订阅
+ local choice action rc=0
+ prompt_options '1. 签发 / 重置主节点 Token
+2. 查看主节点订阅
 3. 撤销 Token
-0. 返回' '1. Issue / rotate independent token
-2. View personal links
+0. 返回' '1. Issue / rotate main node token
+2. View main node links
 3. Revoke token
 0. Back'
  prompt_read '> ' choice || return 0
  case $choice in
-  1) confirm "$(L '签发新 Token？旧订阅地址将立即失效。' 'Issue new token? Previous subscription URL becomes invalid.')" || return 0; { local rc=0; printf '%s' "$RED"; online_engine issue "$id" || rc=$?; printf '%s' "$RESET"; return "$rc"; };;
-  2) { local rc=0; printf '%s' "$RED"; online_engine links "$id" || rc=$?; printf '%s' "$RESET"; return "$rc"; };;
-  3) confirm "$(L '撤销个人在线订阅地址？节点凭据不变。' 'Revoke personal online subscription URL? Node credentials stay unchanged.')" || return 0; online_engine revoke "$id";;
+  1)
+   confirm "$(L '持有链接即可获取主节点凭据。签发新 Token 并立即作废旧地址？' 'Anyone with the link can read main node credentials. Issue a new token and invalidate previous links?')" || return 0
+   exports >/dev/null || return 1
+   [[ -s $BASE/shadowrocket-native-subscription.txt ]] || { err "$(L '尚无可用节点' 'No ready nodes')";return 1; }
+   online_sync_helper || return 1
+   action=issue;;
+  2) action=links;;
+  3) confirm "$(L '撤销主节点在线订阅地址？节点凭据不变。' 'Revoke main node online subscription URL? Node credentials stay unchanged.')" || return 0; online_engine revoke;return $?;;
   0) return 0;;*) return 1;;
  esac
+ printf '%s' "$RED"
+ online_engine "$action" || rc=$?
+ printf '%s' "$RESET"
+ return "$rc"
 }
 online_menu(){
  online_guard || return 1
@@ -11324,13 +10444,13 @@ online_menu(){
 3. 启动
 4. 停止
 5. 重载证书
-6. 用户订阅 Token
+6. 主节点订阅 Token
 0. 返回' '1. Configure HTTPS
 2. Status
 3. Start
 4. Stop
 5. Reload certificate
-6. Account tokens
+6. Main node token
 0. Back'
  [[ ${1:-} != --menu ]] || return 0
  prompt_read '> ' choice || return 0
@@ -11339,9 +10459,9 @@ online_menu(){
  fi
  case $choice in
   1) online_setup;;2) systemctl --no-pager status skybyte-subscriptions.service || :;;
-  3) [[ -f $BASE/subscriptions.json && -f $SYSTEMD_DIR/skybyte-subscriptions.service ]] && systemctl enable --now skybyte-subscriptions.service;;
+  3) [[ -f $BASE/subscriptions.json && -f $SYSTEMD_DIR/skybyte-subscriptions.service ]] && online_sync_helper && systemctl enable --now skybyte-subscriptions.service;;
   4) [[ ! -f $SYSTEMD_DIR/skybyte-subscriptions.service ]] || systemctl disable --now skybyte-subscriptions.service;;
-  5) online_reload;;6) online_user;;0) return 0;;*) return 1;;
+  5) online_reload;;6) online_token;;0) return 0;;*) return 1;;
  esac
 }
 
@@ -11371,8 +10491,7 @@ PY_SUB_RESTORE
   chmod 600 "$cert" "$key" "$BASE/subscriptions.json";created=true
   if [[ -f $path/subscriptions.unit ]];then
    grep -Fxq 'Description=SKYBYTE managed HTTPS subscriptions' "$path/subscriptions.unit" && grep -Fxq "ExecStart=/bin/bash $MANAGER_BIN --subscription-serve" "$path/subscriptions.unit" || return 1
-   users_guard setup || return 1
-   [[ $SCRIPT_PATH -ef $MANAGER_BIN ]] || command install -m 700 "$SCRIPT_PATH" "$MANAGER_BIN" || return 1
+   install_service_manager || return 1
    aux_unit=true
    cp "$path/subscriptions.unit" "$SYSTEMD_DIR/skybyte-subscriptions.service" || return 1
    online_guard && systemctl daemon-reload || return 1
@@ -11393,18 +10512,18 @@ usage_help(){
  if [[ ${LANGUAGE_CHOICE:-zh_CN} == en_US ]];then cat <<'HELP_EN'
 SKYBYTE Manager — quick guide
 XHTTP: a → 3 starts guided deployment; a → 6 selects manual parameters; b → 11 manages nodes. Xray is downloaded only when needed; sing-box and Xray use separate services/configs. Parameters: b → 7.
-1. Install: main a → Reality/HY2/both. Enter defaults, allow actual TCP/UDP ports in provider firewall.
-2. Node ports: b → 8 (Reality/HY2 or XHTTP; Enter keeps current values). Port checks: b → 12. Other node edits: main b → 9. Change admin ports/address/SNI or add/remove a protocol without resetting credentials/usage. TCP-only port edits retain HY2 hopping; changing HY2 ports disables hopping. Re-enable it for the current listener.
+1. Install: a1 Reality, a2 HY2, a3 XHTTP, a4 both, a5 IPv6 Reality. Review the plan, y installs, e edits. For custom parameters use a → 6. Please allow actual TCP/UDP ports in provider firewall.
+2. Node ports: b → 8 (Reality/HY2 or XHTTP; Enter keeps current values). Port checks: b → 12. Other node edits: main b → 9. Change admin ports/address/SNI or add/remove a protocol without resetting credentials. TCP-only port edits retain HY2 hopping; changing HY2 ports disables hopping. Re-enable it for the current listener.
 3. Client import: main b → 1 or 4. Use Shadowrocket native links/QR, v2rayN, full Mihomo YAML or sing-box JSON. Self-signed HY2 needs explicit public-certificate trust; never share private keys.
-4. Accounts: main c. Initialize, create accounts and set quota/expiry. Share personal exports, not administrator nodes. Accounts are not actual people and may share credentials.
-5. HTTPS subscriptions: obtain a trusted certificate through main f → 6, then main b → 6. Create/rotate/revoke personal links through user menu 16. Configure provider TCP access. Tokens grant access to credentials: keep links private. Revocation does not rotate node passwords.
+4. Local subscription: b → 2 exports client files without enabling HTTPS. Keep them private.
+5. HTTPS subscriptions: obtain a trusted certificate through main f → 6, then main b → 6. Use option 6 there to issue, rotate or revoke the main node token. Configure provider TCP access. Tokens grant access to credentials: keep links private. Revocation does not rotate node passwords.
 6. Certificates: main f → 6 issues isolated ACME/Certbot certificates using HTTP-01 or Cloudflare DNS-01; auto-renew is opt-in. HTTP requires public TCP80. DNS tokens remain private. Existing websites/certificates are preserved.
-7. WARP/media: main d → 9 / 8. WARP defaults to selected media/AI domains. It cannot guarantee location or unlocking. Anonymous tests do not verify playback. WARP menu 6 maintains catalogs; applying them is a separate confirmation.
-8. Backup: main f → 2 creates a backup; 3 restores it; 7 lists/preflights/encrypts/imports or explicitly prunes old backups. Backups contain keys. Restore keeps current usage/policies and current subscription tokens.
+7. WARP/media: main d → 9 → 8. WARP defaults to selected media/AI domains. It cannot guarantee location or unlocking. Anonymous tests do not verify playback. WARP menu 6 maintains catalogs; applying them is a separate confirmation.
+8. Backup: main f → 2 creates a backup; 3 restores it; 7 lists/preflights/encrypts/imports or explicitly prunes old backups. Backups contain keys. Restore keeps current subscription tokens.
 9. Versions: main f → 1 selects this release's tested core, latest stable or a specific version/downgrade. Every managed config must validate; f → 9 schedules manager notifications. f → 10 schedules sing-box upgrades. Both start off.
-10. Resources: main d → 7. Each account uses a core. Capacity depends on measured memory/CPU/traffic. Account quotas are periodically enforced, not byte-exact billing.
+10. Resources: main d → 7 shows processes, RAM, cgroup limits and load.
 11. Residential landing / VPS relay: main d → 10, then 7 to paste an HTTP, HTTPS or SOCKS5 proxy, or 6 for help. Import one Reality/Vision or HY2 landing URI/JSON. Clients connect to this VPS and destinations see the landing exit. Self-signed HY2 requires trusted public certificate material. Relay and WARP are alternative routing policies; failed relay traffic has no automatic direct fallback. Measure both links before judging speed.
-12. HAProxy TCP passthrough: main d → 11, then 12 for help. A may run only the TCP forwarder; B runs the authenticated Reality/Trojan node. On the phone, keep B's credentials/SNI/TLS trust and change only the address/port to A. HY2/raw UDP are unsupported. User quotas belong on B. This menu has separate backup/restore/uninstall controls; full sing-box backups include a haproxy subdirectory for separate restoration.
+12. HAProxy TCP passthrough: main d → 11, then 12 for help. A may run only the TCP forwarder; B runs the authenticated Reality/Trojan node. On the phone, keep B's credentials/SNI/TLS trust and change only the address/port to A. HY2/raw UDP are unsupported. This menu has separate backup/restore/uninstall controls; full sing-box backups include a haproxy subdirectory for separate restoration.
 13. Reality target checks: main d → 12. Check configured targets or a custom hostname/port/SNI; verify DNS, TCP, TLS 1.3, certificate and HTTP/2. Read-only, with bounded network timeouts; this does not test client-to-VPS connectivity.
 14. Node parameters: main b → 7 shows UUID/public key/short ID/SNI. Important data is stored on this VPS: keep it private and install/enable a firewall through d → 2 after allowing SSH and node ports.
 15. Installation checks run automatically; there is no separate preflight menu. New installs and Reality additions run preflight checks; local binds do not prove public inbound access. Use the version-pinned install command in the release README.
@@ -11413,18 +10532,18 @@ HELP_EN
  else cat <<'HELP_ZH'
 SKYBYTE Manager — 快速使用说明
 XHTTP：a → 3 自动部署；a → 6 手动安装；b → 11 管理节点。按需下载 Xray，双内核配置和服务独立；b → 7 查看保密参数。
-1. 安装：主菜单 a 选择 Reality、HY2或双协议。回车使用默认值，云安全组需放行实际 TCP/UDP 端口。
-2. 修改节点端口：b → 8（可选 Reality/HY2 或 XHTTP，回车保留当前端口）；端口检测：b → 12；其它节点修改：主菜单b → 9，可改管理员端口、地址、SNI或增删协议，保留凭据与用量。仅改 TCP 端口保留 HY2 跳跃；更改 HY2 端口后请重新开启跳跃。
+1. 安装：a1 Reality、a2 HY2、a3 XHTTP、a4 双协议、a5 IPv6 Reality。查看计划后按 y 安装、e 编辑、回车取消。自定义参数选 a → 6。云安全组需放行实际 TCP/UDP 端口。
+2. 修改节点端口：b → 8（可选 Reality/HY2 或 XHTTP，回车保留当前端口）；端口检测：b → 12；其它节点修改：主菜单b → 9，可改管理员端口、地址、SNI或增删协议，保留凭据。仅改 TCP 端口保留 HY2 跳跃；更改 HY2 端口后请重新开启跳跃。
 3. 导入客户端：主菜单b → 1或4，提供小火箭专用链接/二维码、v2rayN、完整 Mihomo YAML与sing-box JSON。自签名 HY2 须信任公开证书；不要分享私钥。
-4. 用户管理：主菜单c，初始化后添加用户并设额度/有效期。只分享个人节点，不要分享管理员节点；账户数量不代表真实人数，无法阻止凭据分享。
-5. 在线订阅：主菜单f → 6获取可信证书，再通过主菜单b → 6配置HTTPS服务。用户菜单16签发、重置、撤销个人链接。云安全组需允许订阅 TCP 端口。Token可获取节点凭据，链接请保密；撤销订阅不等于更换节点密码。
+4. 本地订阅：b → 2 导出客户端文件，不开启 HTTPS 服务。请妥善保管。
+5. 在线订阅：主菜单f → 6获取可信证书，再通过主菜单b → 6配置HTTPS服务。在该菜单选 6 签发、重置或撤销主节点链接。云安全组需允许订阅 TCP 端口。Token可获取节点凭据，链接请保密；撤销订阅不等于更换节点密码。
 6. 证书：主菜单f → 6，用隔离的 ACME/Certbot 目录通过 HTTP-01 或 Cloudflare DNS-01申请，自动续签需手动开启。HTTP须公网 TCP80可达，DNS Token私密保存，不停止已有网站、不覆盖外部证书。
-7. WARP/流媒体：主菜单d → 9 / 8。WARP默认仅所选流媒体和AI域名，不能保证国家或解锁；匿名检测不验证播放。WARP菜单6维护规则列表，应用新列表需单独确认。
-8. 备份：主菜单f → 2新建、3恢复、7列表/预检/加密导出/导入/确认清理旧备份。备份含私钥。恢复保留当前用量、策略和当前订阅Token。
+7. WARP/流媒体：主菜单d → 9 → 8。WARP默认仅所选流媒体和AI域名，不能保证国家或解锁；匿名检测不验证播放。WARP菜单6维护规则列表，应用新列表需单独确认。
+8. 备份：主菜单f → 2新建、3恢复、7列表/预检/加密导出/导入/确认清理旧备份。备份含私钥。恢复保留当前订阅Token。
 9. 版本：主菜单f → 1选脚本已验证版本（可能降级）、最新稳定版或指定版本/降级，须检查全部托管配置。f → 9 定时检查管理脚本，f → 10 定时更新 sing-box 内核，默认均关闭。
-10. 资源：主菜单d → 7，每个用户一个内核，容量需实测。配额周期检查，不是精确计费。
+10. 资源：主菜单 d → 7 查看进程、内存、cgroup 限制与负载。
 11. 住宅落地 / VPS 中转：主菜单d → 10，选 7 粘贴 HTTP / HTTPS / SOCKS5 代理，选 6 查看说明。也可选 1 导入一个 Reality/Vision 或 HY2 落地链接/JSON。客户端连接本 VPS，网站看到落地出口。自签名 HY2 须提供可信公开证书；中转与 WARP 分流择一启用，中转失败不自动直连。速度需按两段链路实测。
-12. HAProxy TCP 透传：主菜单d → 11，再选12查看说明。A 可只运行 TCP 转发，B 运行带认证的 Reality/Trojan 节点；手机保留 B 的认证、SNI及TLS验证，仅改连接地址和端口为 A。不支持 HY2/原生UDP。配额在 B 管理。本菜单可单独备份、恢复与卸载，完整 sing-box 备份中的 haproxy 子目录需单独恢复。
+12. HAProxy TCP 透传：主菜单d → 11，再选12查看说明。A 可只运行 TCP 转发，B 运行带认证的 Reality/Trojan 节点；手机保留 B 的认证、SNI及TLS验证，仅改连接地址和端口为 A。不支持 HY2/原生UDP。本菜单可单独备份、恢复与卸载，完整 sing-box 备份中的 haproxy 子目录需单独恢复。
 13. Reality 握手检测：主菜单 d → 12。检测当前目标或自定义域名/端口/SNI；检查 DNS、TCP、TLS 1.3、证书和 HTTP/2。只读且有网络超时，不代表客户端到 VPS 已连通。
 14. 节点参数：主菜单 b → 7 查看 UUID、公钥、Short ID 和 SNI。重要数据保存在本 VPS，请做好保密；务必通过 d → 2 安装并启用防火墙，先放行 SSH 和实际节点端口。
 15. 新装及追加 Reality 会自动检查，独立的安装前检测菜单已移除。端口可绑定不等于公网入站连通；请从发布版 README 复制带版本和校验值的命令。
@@ -12216,7 +11335,7 @@ def integrated_xhttp_ports(base):
     return ports
 
 
-def managed_reserved_ports(base, conf, *, include_users=True, include_haproxy=True, include_xhttp=True, include_udp=False):
+def managed_reserved_ports(base, conf, *, include_haproxy=True, include_xhttp=True, include_udp=False):
     """Collect reserved (proto, port) or TCP port integers across managed services."""
     from pathlib import Path
     import json, re
@@ -12242,12 +11361,6 @@ def managed_reserved_ports(base, conf, *, include_users=True, include_haproxy=Tr
         for number in integrated_xhttp_ports(base):
             add('tcp', number)
     configs = [Path(conf), base / 'argo-server.json', base / 'warp-gateway.json']
-    if include_users:
-        users = base / 'users'
-        if users.is_symlink():
-            raise ValueError('Unsafe managed users directory')
-        if users.exists():
-            configs += list(users.glob('*/server.json'))
     for path in configs:
         if not path.exists() and not path.is_symlink():
             continue
@@ -12279,7 +11392,7 @@ def managed_reserved_ports(base, conf, *, include_users=True, include_haproxy=Tr
 def shared_port_check(root, wanted):
     base = checked_path(root.parent)
     conf = Path(os.environ.get('SKYBYTE_SB_CONF', str(base / 'sing-box/config.json')))
-    reserved = managed_reserved_ports(base, conf, include_users=True, include_haproxy=True, include_xhttp=False, include_udp=False)
+    reserved = managed_reserved_ports(base, conf, include_haproxy=True, include_xhttp=False, include_udp=False)
     if set(wanted) & reserved:
         raise ValueError('TCP port reserved by sing-box or another managed service / TCP 端口已被 sing-box 或其它托管服务预留，请选择其他端口')
 
@@ -14060,12 +13173,11 @@ xhttp_custom_menu(){
 xhttp_guided_install() (
  local XHTTP_KIND=${1:-xhttp-reality} XHTTP_NAME XHTTP_SNI=addons.mozilla.org
  local XHTTP_CERT='' XHTTP_KEY='' XHTTP_CDN=0 WIZARD_CHOICE
- local selected_bbr selected_firewall selected_qr installed_kinds
+ local WIZARD_NODE_NAME WIZARD_BBR WIZARD_FIREWALL WIZARD_QR installed_kinds
  installed_kinds=''
  if [[ -f $BASE/xhttp/state.json || -L $BASE/xhttp/state.json ]];then installed_kinds=$(xhttp_backend node-kinds) || return 1;fi
  if grep -Fxq "$XHTTP_KIND" <<< "$installed_kinds";then err "$(L '所选 XHTTP 协议已经安装，请使用 b → 11 管理。' 'This XHTTP protocol is installed; manage it through b → 11.')";return 1;fi
  case $XHTTP_KIND in xhttp-reality|xhttp-tls);;*)return 1;;esac
- XHTTP_NAME=$(choose_node_name) || return 1
  if [[ $XHTTP_KIND == xhttp-tls ]];then
   prompt_read "$(L '证书域名 / TLS SNI：' 'Certificate domain / TLS SNI: ')" XHTTP_SNI || return 0
   prompt_read 'TLS fullchain: ' XHTTP_CERT || return 0
@@ -14073,23 +13185,20 @@ xhttp_guided_install() (
   xhttp_backend tls-input --sni "$XHTTP_SNI" --cert "$XHTTP_CERT" --key "$XHTTP_KEY" || return 1
   wizard_toggle "$(L '是否通过 CDN 连接（需自行配置 CDN）？' 'Connect through a separately configured CDN?')" || return 0;XHTTP_CDN=$WIZARD_CHOICE
  fi
- wizard_toggle "$(L '是否开启 BBR + FQ？' 'Enable BBR + FQ?')" || return 0;selected_bbr=$WIZARD_CHOICE
- wizard_toggle "$(L '是否安装并开启 UFW 防火墙？' 'Install and enable UFW?')" || return 0;selected_firewall=$WIZARD_CHOICE
- wizard_toggle "$(L '是否检查离线二维码功能？' 'Check offline QR support?')" || return 0;selected_qr=$WIZARD_CHOICE
+ notice
  say '========== XHTTP 自动部署计划 ==========' '========== Guided XHTTP deployment plan =========='
- say "节点：${XHTTP_NAME}；协议：$XHTTP_KIND" "Node: $XHTTP_NAME; protocol: $XHTTP_KIND"
+ say "协议：$XHTTP_KIND" "Protocol: $XHTTP_KIND"
  say '内核：按需下载官方最新稳定版 Xray；已有 Xray 核心复用，可单独更新。' 'Core: download latest official stable Xray on demand; reuse an existing core, with a separate update option.'
  if [[ $XHTTP_KIND == xhttp-reality ]];then
   say 'TCP 443；地址自动识别；addons.mozilla.org:443；随机路径；auto 模式。' 'TCP 443; automatic public address; addons.mozilla.org:443; random path; auto mode.'
  else
   say "TCP 2053；证书域名：${XHTTP_SNI}；随机路径；CDN：${XHTTP_CDN}。" "TCP 2053; certificate name: $XHTTP_SNI; random path; CDN: $XHTTP_CDN."
  fi
- say "BBR：$(wizard_selected "$selected_bbr")；UFW：$(wizard_selected "$selected_firewall")；离线二维码检查：$(wizard_selected "$selected_qr")" "BBR: $(wizard_selected "$selected_bbr"); UFW: $(wizard_selected "$selected_firewall"); Offline QR check: $(wizard_selected "$selected_qr")"
- [[ $selected_firewall != 1 ]] || detect_ssh_ports || return 1
  warn "$(L 'TCP 端口必须空闲；若 Reality 已占用 443，请取消并选 b → 11 → 12 自定义安装。XHTTP 不支持 Vision flow；请使用支持 XHTTP 的客户端。' 'The TCP port must be free. If Reality uses 443, cancel and choose b → 11 → 12 for custom installation. XHTTP has no Vision flow and requires a compatible client.')"
- confirm "$(L '按以上计划自动安装 XHTTP？' 'Automatically install XHTTP using this plan?')" || return 0
+ if wizard_confirm;then :;else [[ $? == 1 ]] && return 0;return 1;fi
+ XHTTP_NAME=$WIZARD_NODE_NAME
  xhttp_command guided || return 1
- deployment_apply_selected "$selected_bbr" "$selected_firewall" "$selected_qr" xhttp || warn "$(L 'XHTTP 节点已保留，部分所选配套未完成，请核对上方结果。' 'XHTTP node retained; some optional setup is incomplete. Inspect the results above.')"
+ deployment_apply_selected "$WIZARD_BBR" "$WIZARD_FIREWALL" "$WIZARD_QR" xhttp || warn "$(L 'XHTTP 节点已保留，部分所选配套未完成，请核对上方结果。' 'XHTTP node retained; some optional setup is incomplete. Inspect the results above.')"
 )
 
 xhttp_guided_select(){
@@ -14144,7 +13253,7 @@ sub_menu(){
    say ' 4. 安装双协议（Reality + HY2）' ' 4. Install both protocols (Reality + HY2)'
    say ' 5. 安装 IPv6 Reality + Vision' ' 5. Install IPv6 Reality + Vision'
    printf '%s' "$YELLOW"
-   say '1–5 使用自动部署向导；手动参数请选择 6。' '1–5 use guided deployment; choose 6 for manual parameters.'
+   say '1–5 选好协议后，y 安装，e 修改名称和选项。手动参数选 6。' '1–5: y installs, e edits the plan. Choose 6 for manual parameters.'
    printf '%s' "$GREEN"
    say '【高级安装】' '[Advanced installation]'
    say ' 6. 自定义安装（手动填写参数）' ' 6. Custom install (manual parameters)'
@@ -14158,8 +13267,7 @@ sub_menu(){
    say ' 2. 导出本地订阅' ' 2. Export local subscriptions'
    say ' 3. 自定义节点名称' ' 3. Customize node names'
    say ' 4. 小火箭节点二维码' ' 4. Shadowrocket node QR codes'
-   say ' 5. 用户数量、流量与有效期管理' ' 5. Account limits, traffic quotas and expiry'
-   say ' 6. HTTPS 个人在线订阅' ' 6. Personal HTTPS subscriptions'
+   say ' 6. 主节点 HTTPS 在线订阅' ' 6. Main node HTTPS subscriptions'
    say ' 7. 查看节点参数（注意保密）' ' 7. View node parameters (keep private)'
    say ' 8. 修改节点端口' ' 8. Change node ports'
    say ' 9. 节点参数与协议增删' ' 9. Node settings and protocol changes'
@@ -14209,6 +13317,12 @@ sub_menu(){
  say ' 0. 返回主菜单' ' 0. Back to main menu'
  printf -- '----------------------------------------------%s\n' "$RESET"
  prompt_read "$(L '请选择：' 'Select: ')" choice || return 1
+ menu_action_for "$group" "$choice"
+}
+menu_action_for(){
+ local group=$1 choice=$2
+ MAIN_ACTION=""
+ MENU_BACK=0
  case "$group:$choice" in
   1:1) MAIN_ACTION=install_reality;;
   1:2) MAIN_ACTION=install_hy2;;
@@ -14221,7 +13335,6 @@ sub_menu(){
   2:2) MAIN_ACTION=subscription;;
   2:3) MAIN_ACTION=rename;;
   2:4) MAIN_ACTION=qr;;
-  2:5) MAIN_ACTION=users;;
   2:6) MAIN_ACTION=online;;
   2:7) MAIN_ACTION=node_parameters;;
   2:8) MAIN_ACTION=node_ports;;
@@ -14273,7 +13386,7 @@ dispatch_action(){
  node_ports) change_node_ports;;
  port_diagnostics) port_diagnostics_menu "$@";;
  xhttp) xhttp_menu "$@";;
- argo) argo_manager "$@";; nodes) view_all_nodes;; node_parameters) report_output view_all_parameters;; subscription) subscription;; rename) rename_node;; qr) shadowrocket_qr;; users) users_manager;;
+ argo) argo_manager "$@";; nodes) view_all_nodes;; node_parameters) report_output view_all_parameters;; subscription) subscription;; rename) rename_node;; qr) shadowrocket_qr;;
  service) service_manager "$@";; logs) report_output journalctl -u sing-box -n 80 --no-pager;; argo_status) report_output argo_status;;
  automatic_setup) automatic_setup;;
  initialize) initialize_server;; firewall) firewall "$@";; audit) report_output firewall_audit;; bbr) bbr;; hop) hop "$@";; traffic) traffic "$@";;
@@ -14286,6 +13399,7 @@ dispatch_action(){
  manager_update) manager_update;; certificate) certificate_menu "$@";; resources) report_output resource_info;;
  update) core_versions "$@";; settings) node_settings "$@";; online) online_menu "$@";; acme) acme_menu "$@";; backup_tools) backup_tools "$@";; help) usage_help;; backup) backup manual;; restore) restore;;
  language) select_language && startup_info;; notice) notice;; uninstall) uninstall_select;;
+ *) return 2;;
  esac
 }
 run_menu_action(){
@@ -14338,13 +13452,13 @@ navigation_action(){
   install_ipv6) run_submenu ipv6_install_menu;;
   hop) run_submenu hop;; update) run_submenu core_versions;;
   manager_schedule|core_schedule) run_submenu "$1";;
-  backup_tools) run_submenu backup_tools;; users) users_manager;;
+  backup_tools) run_submenu backup_tools;;
   *) run_menu_action dispatch_action "$1";;
  esac
 }
 main() (
  need_root; require_cmd flock
- local group='' selected MENU_BACK=0 MENU_ACTION_STATUS=0 SKYBYTE_SESSION_FILE
+ local group='' selected quick='' MENU_BACK=0 MENU_ACTION_STATUS=0 SKYBYTE_SESSION_FILE
  SKYBYTE_SESSION_FILE=$(mktemp "$BASE/.session.XXXXXX") || return 1
  trap 'rm -f -- "$SKYBYTE_SESSION_FILE"' EXIT
  retire_auto_update || return 1
@@ -14367,12 +13481,11 @@ LOGO
   printf '==============================================%s\n' "$RESET"
   schedule_status manager-check banner
   schedule_status core-update banner
-  report_output users_summary
   printf '%s' "$GREEN"
   say '【节点管理】' '[Node management]'
   say ' a. 节点安装' ' a. Install nodes'
+  say '    快捷搭建：a1 Reality · a2 HY2 · a3 XHTTP · a4 双协议 · a5 IPv6' '    Quick install: a1 Reality · a2 HY2 · a3 XHTTP · a4 Both · a5 IPv6'
   say ' b. 节点与订阅' ' b. Nodes and subscriptions'
-  say ' c. 用户与配额' ' c. Users and quotas'
   say '【服务器运维】' '[Server operations]'
   say ' d. 服务器与网络' ' d. Server and network'
   say ' e. 运行状态与日志' ' e. Status and logs'
@@ -14383,16 +13496,22 @@ LOGO
   printf '%s' "$RESET"
   printf '%sYouTube: %s%s\n' "$CYAN" "$YOUTUBE" "$RESET"
   printf '%s%s%s\n' "$CYAN" "$(L '如果这个脚本对你有帮助，欢迎订阅我的 YouTube 频道，支持 SKYBYTE 持续更新！' "If you find this script helpful, please subscribe to my YouTube channel and support SKYBYTE's continued development!")" "$RESET"
-  prompt_read "$(L '请选择（字母）：' 'Select (letter): ')" selected || return 0
-  # Numeric aliases follow the displayed category order.
+  prompt_read "$(L '输入菜单字母或快捷入口：' 'Menu letter or quick install: ')" selected || return 0
+  # Keep established shortcuts stable for existing installations.
   case $selected in
-   a|A|1) group=1;; b|B|2) group=2;; c|C|3) group=7;; d|D|4) group=4;;
+   [aA][1-5]) group=1;quick=${selected:1};;
+   a|A|1) group=1;; b|B|2) group=2;; d|D|4) group=4;;
    e|E|5) group=3;; f|F|6) group=5;; g|G|7) group=6;;
    q|Q|0) return 0;; *) err "$(L '无效选项' 'Invalid choice')";continue;;
   esac
  fi
-  if [[ $group == 7 ]];then MAIN_ACTION=users;group=''
-  else sub_menu "$group" || return 0; [[ $MENU_BACK != 1 ]] || { group='';continue; };fi
+  if [[ -n $quick ]];then
+   menu_action_for 1 "$quick"
+   quick='';group=''
+  else
+   sub_menu "$group" || return 0
+  fi
+  [[ $MENU_BACK != 1 ]] || { group='';continue; }
   [[ -n $MAIN_ACTION ]] || continue
   navigation_action "$MAIN_ACTION"
   if [[ $MAIN_ACTION == uninstall && $MENU_ACTION_STATUS == 0 && ! -e $META && ! -f $BASE/xhttp/state.json && ! -f $MANAGER_LIB && ! -f $MANAGER_BIN ]]; then return 0; fi
@@ -14401,6 +13520,7 @@ LOGO
 )
 
 bootstrap(){
+ upgrade_guard "$SYSTEMD_DIR" || return 1
  need_root
  if ! command -v python3 >/dev/null || ! command -v flock >/dev/null;then apt_install python3 util-linux ca-certificates || return 1;fi
  require_cmd flock || return 1
@@ -14430,10 +13550,17 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     load_language;LANGUAGE_CHOICE=${LANGUAGE_CHOICE:-zh_CN}
     port_check_tcp "$2" "$3";exit $?;;
   --subscription-serve) need_root;online_guard && online_engine serve;exit $?;;
-  --subscription-export) need_root;[[ $# == 2 ]] || exit 1;require_cmd flock || exit 1;[[ ! -L $LOCK && ( ! -e $LOCK || -f $LOCK ) ]] || exit 1;exec 9>"$LOCK";flock -s -w 10 9 || exit 1;online_guard && users_guard && users_export "$2" >/dev/null;exit $?;;
-  --users-watch) need_root; load_language; LANGUAGE_CHOICE=${LANGUAGE_CHOICE:-en_US}; users_engine watch; exit $?;;
+  --subscription-export)
+    [[ $# == 1 ]] || exit 2
+    need_root; require_cmd flock || exit 1
+    [[ ! -L $LOCK && ( ! -e $LOCK || -f $LOCK ) ]] || exit 1
+    exec 9>"$LOCK"; flock -s -w 10 9 || exit 1
+    load_language
+    online_guard && exports >/dev/null; exit $?;;
   --argo-run) need_root; load_language; LANGUAGE_CHOICE=${LANGUAGE_CHOICE:-en_US}; argo_run; exit $?;;
   --argo-export) need_root; load_language; LANGUAGE_CHOICE=${LANGUAGE_CHOICE:-en_US}; exports; exit $?;;
+  ''|--acme-renew|--auto-update|--certificate-check|--certificate-reload|--notice) ;;
+  *) err 'Unknown option / 参数无效，请使用 --help';exit 2;;
  esac
  bootstrap "${1:-}" || exit 1
  case "${1:-}" in --acme-renew) acme_renew;; --auto-update) update_auto;; --certificate-check) certificate_check;; --certificate-reload) certificate_reload;; --notice) notice;; *) main;; esac

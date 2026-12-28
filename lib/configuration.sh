@@ -12,7 +12,7 @@ configuration_engine(){
 PY_CONFIG
 }
 configuration_apply(){
- configuration_guard && users_guard && warp_guard && argo_guard && hop_guard || return 1
+ configuration_guard && warp_guard && argo_guard && hop_guard || return 1
  if [[ $1 == add && ${2:-} == vless ]];then
   local bind_family current_mode
   current_mode=$(protocol_mode) || return 1
@@ -20,7 +20,7 @@ configuration_apply(){
   bind_family=$(state listen);bind_family=${bind_family:-0.0.0.0}
   reality_install_check "$4" "$3" "$bind_family" || return 1
  fi
- local stage snap admin=false users=false argo=false hop_active=false first_admin=false ports_opened=false rules rule hop_was_active=false hop_was_enabled=false ufw_info=''
+ local stage snap admin=false argo=false hop_active=false first_admin=false ports_opened=false rules rule hop_was_active=false hop_was_enabled=false ufw_info=''
  if python3 - "$CONF" "$META" <<'PY_INITIAL_ADMIN'
 import json,sys
 c=json.load(open(sys.argv[1]));s=json.load(open(sys.argv[2]));sys.exit(0 if not c.get('inbounds') and s.get('deployment')=='argo-only' else 1)
@@ -51,15 +51,13 @@ PY_CHANGED_PORTS
   done <<< "$rules"
  fi
  if systemctl is-active --quiet sing-box.service;then admin=true;fi
- if [[ -f $BASE/users.json ]] && systemctl is-active --quiet skybyte-users.service;then users=true;users_stop || { rm -rf "$stage";return 1; };fi
  if [[ -f $BASE/argo-state.json ]] && systemctl is-active --quiet skybyte-argo-node.service;then argo=true;fi
  if [[ ! -f $stage/keep-hopping && $(state hop) == True ]];then
   hop_active=true
   if systemctl is-active --quiet singbox-v2-hop.service;then hop_was_active=true;fi
   if systemctl is-enabled --quiet singbox-v2-hop.service;then hop_was_enabled=true;fi
  fi
- if ! configuration_commit "$stage" "$1" || { [[ $hop_active == true ]] && ! hop_disable; } || ! configuration_resume "$first_admin" "$admin" "$argo" "$users" || { [[ $1 == ipv6 && ${2:-} != off && $admin == true ]] && ! ipv6_engine ready; } || ! configuration_export_all;then
-  [[ $users != true ]] || users_stop || :
+ if ! configuration_commit "$stage" "$1" || { [[ $hop_active == true ]] && ! hop_disable; } || ! configuration_resume "$first_admin" "$admin" "$argo" || { [[ $1 == ipv6 && ${2:-} != off && $admin == true ]] && ! ipv6_engine ready; } || ! configuration_export_all;then
   [[ $first_admin != true ]] || systemctl disable --now sing-box.service || :
   configuration_rollback "$stage" || :
   if [[ $hop_active == true ]];then
@@ -67,7 +65,7 @@ PY_CHANGED_PORTS
    [[ $hop_was_active != true ]] || systemctl start singbox-v2-hop.service || :
   fi
   [[ $first_admin != true ]] || admin=false
-  warp_resume "$admin" "$argo" "$users" || :
+  warp_resume "$admin" "$argo" || :
   if [[ $ports_opened == true ]];then warn "$(L '新端口的 UFW 放行规则保留，请在防火墙菜单核对。' 'New UFW allow rules are retained; review them in the firewall menu.')";fi
   rm -rf "$stage";err "$(L '配置修改失败，已尝试恢复原配置' 'Configuration edit failed; original config restoration attempted')";return 1
  fi
@@ -80,7 +78,6 @@ PY_CHANGED_PORTS
 }
 configuration_export_all(){
  exports >/dev/null || return 1
- if [[ -f $BASE/users.json ]];then users_engine export_all | while IFS= read -r id;do users_export "$id" >/dev/null || return 1;done || return 1;fi
 }
 configuration_commit(){
  python3 - "$1" "${2:-}" <<'PY_CONFIG_COMMIT'
@@ -117,12 +114,12 @@ for source,value,exists in json.loads((pathlib.Path(sys.argv[1])/'rollback.json'
 PY_CONFIG_ROLLBACK
 }
 configuration_resume(){
- local first_admin=$1 admin=$2 argo=$3 users=$4
+ local first_admin=$1 admin=$2 argo=$3
  if [[ $first_admin == true ]];then
-  setup_service && systemctl enable --now sing-box.service || return 1
-  admin=true
+  setup_service && systemctl enable --now sing-box.service && service_healthy || return 1
+  admin=false
  fi
- warp_resume "$admin" "$argo" "$users"
+ warp_resume "$admin" "$argo"
 }
 edit_node_ports(){
  configuration_guard || return 1
@@ -156,7 +153,7 @@ PY_NODE_PORTS
  if [[ $vp == "$old_vp" && $hp == "$old_hp" ]];then say '端口未变更。' 'Ports unchanged.';return 0;fi
  [[ $old_vp == 0 ]] || say "Reality TCP：$old_vp → $vp" "Reality TCP: $old_vp → $vp"
  [[ $old_hp == 0 ]] || say "HY2 UDP：$old_hp → $hp" "HY2 UDP: $old_hp → $hp"
- warn "$(L '保留 UUID、密钥、握手网站和用户端口；运行中的主节点会短暂重载。已启用 UFW 时自动放行新端口，云安全组需自行放行。' 'Keeps UUIDs, keys, handshake sites and account ports. Running administrator nodes briefly reload. Active UFW allows new ports; provider firewall rules require your action.')"
+ warn "$(L '保留 UUID、密钥、握手网站；运行中的主节点会短暂重载。已启用 UFW 时自动放行新端口，云安全组需自行放行。' 'Keeps UUIDs, keys and handshake sites. Running administrator nodes briefly reload. Active UFW allows new ports; provider firewall rules require your action.')"
  if [[ $hp != "$old_hp" && $(state hop) == True ]];then warn "$(L '修改 HY2 端口会停用当前端口跳跃；需要时请重新开启。' 'Changing the HY2 port disables current port hopping; re-enable it if needed.')";fi
  confirm "$(L '应用以上端口变更？' 'Apply these port changes?')" || { say '已取消，端口未变更。' 'Cancelled; ports unchanged.';return 0; }
  [[ $old_vp != 0 ]] || vp=443
@@ -199,7 +196,7 @@ node_settings(){
 2. Hysteria2' '1. Reality + Vision
 2. Hysteria2';prompt_read '> ' protocol || return 0
    case $protocol in 1) protocol=vless;;2) protocol=hysteria2;;*) return 1;;esac
-   if [[ $choice == 5 ]];then confirm "$(L '移除所选协议，保留另一协议与用户额度？' 'Remove selected protocol, retaining the other and account quotas?')" || return 0; configuration_apply remove "$protocol";return;fi
+   if [[ $choice == 5 ]];then confirm "$(L '移除所选协议，保留另一协议？' 'Remove selected protocol, retaining the other?')" || return 0; configuration_apply remove "$protocol";return;fi
    if [[ $(python3 - "$CONF" "$META" <<'PY_INITIAL_NODE'
 import json,sys
 c=json.load(open(sys.argv[1]));s=json.load(open(sys.argv[2]));print('yes' if not c.get('inbounds') and s.get('deployment')=='argo-only' else 'no')
@@ -240,7 +237,7 @@ PY_INITIAL_NODE
     prompt_read 'TLS fullchain: ' cert || return 0;prompt_read 'TLS private key: ' key || return 0
     validate_certificate "$cert" "$key" "$domain" || return 1
     if [[ $bootstrap == true ]];then confirm "$(L '添加 HY2 并保留独立 Argo 隧道？' 'Add HY2 and retain the separate Argo tunnel?')" || return 0; configuration_apply add hysteria2 "$value" "$domain" "$cert" "$key" "$public" "$listen"
-    else confirm "$(L '追加 HY2，沿用证书并保留用户用量？' 'Add HY2 with this certificate, retaining account usage?')" || return 0; configuration_apply add hysteria2 "$value" "$domain" "$cert" "$key";fi
+    else confirm "$(L '追加 HY2，沿用证书？' 'Add HY2 with this certificate?')" || return 0; configuration_apply add hysteria2 "$value" "$domain" "$cert" "$key";fi
    fi;;
   6) prompt_read "$(L '上行 Mbps [0=自动]：' 'Upload Mbps [0=auto]: ')" up || return 0;prompt_read "$(L '下行 Mbps [0=自动]：' 'Download Mbps [0=auto]: ')" down || return 0
    prompt_options '1. 按带宽设置
@@ -251,16 +248,16 @@ PY_INITIAL_NODE
 2. Salamander' '1. No obfuscation
 2. Salamander';prompt_read '> ' obfs || return 0
    case ${obfs:-1} in 1) obfs=none;;2) obfs=salamander;;*) return 1;;esac
-   warn "$(L '混淆改动需重新导入客户端；此处不是每人跨协议硬限速。' 'Obfuscation changes require re-import; these are not cross-protocol per-account hard rate caps.')"
+   warn "$(L '混淆改动需重新导入客户端。' 'Obfuscation changes require re-import.')"
    confirm "$(L '应用 HY2 参数？' 'Apply HY2 options?')" || return 0; configuration_apply hy2 "${up:-0}" "${down:-0}" "$ignore" "$obfs";;
   7) prompt_read "$(L '证书名称：' 'Certificate identity: ')" domain || return 0;prompt_read 'TLS fullchain: ' cert || return 0;prompt_read 'TLS private key: ' key || return 0
    validate_certificate "$cert" "$key" "$domain" || return 1
-   confirm "$(L '替换 HY2 使用的证书路径并同步用户节点？' 'Change HY2 certificate paths and sync account nodes?')" || return 0; configuration_apply tls "$domain" "$cert" "$key";;
+   confirm "$(L '替换 HY2 使用的证书路径？' 'Change HY2 certificate paths?')" || return 0; configuration_apply tls "$domain" "$cert" "$key";;
   0) return 0;;*) return 1;;
  esac
 }
 managed_listener_rules(){
- users_guard && online_guard && haproxy_guard && acme_guard || return 1
+ online_guard && haproxy_guard && acme_guard || return 1
  python3 - "$BASE" "$CONF" <<'PY_MANAGED_LISTENERS'
 # @include managed_listeners.py
 import sys

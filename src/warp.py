@@ -413,12 +413,6 @@ def render(baseline,mode,port,udp,domains,relay=None):
 def config_paths(base,conf):
     paths=[conf]
     if (base/'argo-state.json').exists():paths.append(base/'argo-server.json')
-    if (base/'users.json').exists():
-        users=json.loads((base/'users.json').read_text())
-        if users.get('owner')!='SKYBYTE user quotas v1':raise ValueError('Invalid user owner')
-        for u in users['users']:
-            if not re.fullmatch('[0-9a-f]{16}',u['id']):raise ValueError('Invalid account ID')
-            if not u.get('deleted'):paths.append(base/'users'/u['id']/'server.json')
     for p in paths:
         if p.is_symlink() or p.parent.is_symlink():raise ValueError('Config symlink')
     return paths
@@ -497,8 +491,7 @@ def restore_routing(base,conf,snapshot,binary):
     planned={}
     for path in config_paths(base,conf):
         if path==conf:source=snapshot/'config'/'config.json'
-        elif path==base/'argo-server.json':source=snapshot/'argo-server.json'
-        else:source=snapshot/'users'/path.parent.name/'server.json'
+        else:source=snapshot/'argo-server.json'
         current=json.loads(path.read_text());originals[path]=copy.deepcopy(current)
         if source.exists():
             if source.is_symlink():raise ValueError('Backup symlink')
@@ -506,10 +499,10 @@ def restore_routing(base,conf,snapshot,binary):
         else:
             old=prior['configs'].get(str(path)) if prior else None
             if old:
-                if view(current)!=old['applied']:raise ValueError('New account routing changed; refusing overwrite')
+                if view(current)!=old['applied']:raise ValueError('New node routing changed; refusing overwrite')
                 baseline=old['baseline']
             else:
-                if any(o['type']!='direct' for o in current['outbounds']):raise ValueError('Unmanaged new account routing')
+                if any(o['type']!='direct' for o in current['outbounds']):raise ValueError('Unmanaged new node routing')
                 baseline=view(current)
             routing=render(baseline,new['mode'],new['port'],new['udp'],new['domains'],new.get('relay') if new.get('provider')=='relay' else None) if new else baseline
             if new:new['configs'][str(path)]={'baseline':baseline,'applied':routing}

@@ -18,7 +18,7 @@ def integrated_xhttp_ports(base):
     return ports
 
 
-def managed_reserved_ports(base, conf, *, include_users=True, include_haproxy=True, include_xhttp=True, include_udp=False):
+def managed_reserved_ports(base, conf, *, include_haproxy=True, include_xhttp=True, include_udp=False):
     """Collect reserved (proto, port) or TCP port integers across managed services."""
     from pathlib import Path
     import json, re
@@ -44,12 +44,6 @@ def managed_reserved_ports(base, conf, *, include_users=True, include_haproxy=Tr
         for number in integrated_xhttp_ports(base):
             add('tcp', number)
     configs = [Path(conf), base / 'argo-server.json', base / 'warp-gateway.json']
-    if include_users:
-        users = base / 'users'
-        if users.is_symlink():
-            raise ValueError('Unsafe managed users directory')
-        if users.exists():
-            configs += list(users.glob('*/server.json'))
     for path in configs:
         if not path.exists() and not path.is_symlink():
             continue

@@ -56,7 +56,7 @@ download_install_core "$BIN"'''
     def test_failed_latest_lookup_leaves_no_partial_guided_node(self):
         code = reliability.ReliabilityTest.install_mocks(self)+'''latest(){ return 1; }
 download_binary(){ echo BAD_DOWNLOAD; };notice(){ :; };guided_install 2'''
-        result = self.shell(code, input='Latest Node\nn\nn\nn\ny\n', ok=False)
+        result = self.shell(code, input='e\nLatest Node\nn\nn\nn\ny\n', ok=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn('BAD_DOWNLOAD', result.stdout)
         self.assertFalse(self.bin.exists())

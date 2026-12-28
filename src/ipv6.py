@@ -93,29 +93,18 @@ def ipv6_bind_check(listeners):
             probe.bind(('::', item['port']))
 
 
-def ipv6_listeners(project, root, conf=None, users=True):
+def ipv6_listeners(project, root, conf=None):
     root = pathlib.Path(root)
-    state = json.loads((root / 'state.json').read_text())
     if project == 'xray':
+        state = json.loads((root / 'state.json').read_text())
         return [{'listen': n['listen'], 'port': n['port'], 'protocol': 'tcp'}
                 for n in state['nodes'].values() if not n.get('cdn')]
-    configs = [pathlib.Path(conf)]
-    ledger = root / 'users.json'
-    if users and ledger.exists():
-        for user in json.loads(ledger.read_text())['users']:
-            if not user.get('deleted'):
-                identity = user['id']
-                import re
-                if not re.fullmatch('[0-9a-f]{16}', identity):
-                    raise ValueError('Invalid managed user ID')
-                configs.append(root / 'users' / identity / 'server.json')
     listeners = []
-    for filename in configs:
-        for inbound in json.loads(filename.read_text())['inbounds']:
-            if inbound['type'] in ('vless', 'hysteria2'):
-                listeners.append({'listen': inbound['listen'], 'port': inbound['listen_port'],
-                                  'protocol': 'udp' if inbound['type'] == 'hysteria2' else 'tcp',
-                                  'ipv6_only': inbound.get('ipv6_only', False)})
+    for inbound in json.loads(pathlib.Path(conf).read_text())['inbounds']:
+        if inbound['type'] in ('vless', 'hysteria2'):
+            listeners.append({'listen': inbound['listen'], 'port': inbound['listen_port'],
+                              'protocol': 'udp' if inbound['type'] == 'hysteria2' else 'tcp',
+                              'ipv6_only': inbound.get('ipv6_only', False)})
     return listeners
 
 
@@ -159,12 +148,12 @@ def ipv6_cli(project, root, conf, action, value=''):
         ipv6_bind_check(listeners)
         ipv6_firewall()
     elif action == 'ready':
-        ipv6_ready(ipv6_listeners(project, root, conf, users=False))
+        ipv6_ready(ipv6_listeners(project, root, conf))
     elif action == 'ready-install':
         number = int(value)
         if not 1 <= number <= 65535:
             raise ValueError('Invalid IPv6 listener port')
-        listeners = [item for item in ipv6_listeners(project, root, conf, users=False)
+        listeners = [item for item in ipv6_listeners(project, root, conf)
                      if item['listen'] == '::' and item['port'] == number]
         if not listeners:
             raise ValueError('New IPv6 listener missing')

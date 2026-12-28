@@ -222,7 +222,7 @@ from src.managed_ports import managed_reserved_ports
 def shared_port_check(root, wanted):
     base = checked_path(root.parent)
     conf = Path(os.environ.get('SKYBYTE_SB_CONF', str(base / 'sing-box/config.json')))
-    reserved = managed_reserved_ports(base, conf, include_users=True, include_haproxy=True, include_xhttp=False, include_udp=False)
+    reserved = managed_reserved_ports(base, conf, include_haproxy=True, include_xhttp=False, include_udp=False)
     if set(wanted) & reserved:
         raise ValueError('TCP port reserved by sing-box or another managed service / TCP 端口已被 sing-box 或其它托管服务预留，请选择其他端口')
 

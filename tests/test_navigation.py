@@ -9,7 +9,7 @@ class NavigationTests(unittest.TestCase):
     shell = manager.ManagerTest.shell
 
     def mocks(self):
-        return '''need_root(){ :; };startup_info(){ :; };retire_auto_update(){ :; };users_summary(){ :; };load_language(){ :; }
+        return '''need_root(){ :; };startup_info(){ :; };retire_auto_update(){ :; };load_language(){ :; }
 held=0
 flock(){ case $1 in -n) held=1;; -u) held=0;; esac; }
 original_prompt_read=$(declare -f prompt_read)
@@ -110,8 +110,8 @@ LANGUAGE_CHOICE='''+language+''';main'''
             result=self.shell(code,input=letter+'\n'+choice+'\n0\nq\n')
             self.assertIn('ACTION='+expected,result.stdout)
         for choice in ('c','C','3'):
-            result=self.shell(self.mocks()+'users_manager(){ echo USERS; };main',input=choice+'\nq\n')
-            self.assertIn('USERS',result.stdout)
+            result=self.shell(self.mocks()+'main',input=choice+'\nq\n')
+            self.assertIn('Invalid choice',result.stderr);self.assertNotIn('Users and quotas',result.stdout)
 
     def test_core_version_selection_reloads_current_version_before_execution(self):
         code=self.mocks()+'''check_owned(){ :; }
@@ -121,18 +121,6 @@ apply_update(){ echo "UPDATE=$1"; }
 run_submenu core_versions'''
         result=self.shell(code,input='1\ny\n0\n')
         self.assertIn('UPDATE=1.14.4',result.stdout)
-
-    def test_account_operations_stay_open_and_wait_without_lock(self):
-        code=self.mocks()+'''check_owned(){ :; };users_guard(){ :; }
-users_engine(){ echo "USERS $*"; }
-resource_info(){ echo ACCOUNT_RESOURCES; }
-users_manager'''
-        (self.config/'config.json').write_text('{"inbounds":[{"type":"vless"}]}')
-        (self.base/'users.json').write_text('{}')
-        result=self.shell(code,input='3\n15\n999\n3\n0\n')
-        self.assertEqual(result.stdout.count('USERS list'),2)
-        self.assertIn('ACCOUNT_RESOURCES',result.stdout)
-        self.assertNotIn('SELECT_LOCK=1',result.stdout)
 
     def test_professional_diagnostics_cancel_speed_and_compare_preserve_menu(self):
         code=self.mocks()+'''media_engine(){ echo "DIAGNOSTIC $*"; };quality_engine(){ echo "QUALITY $*"; }
@@ -179,3 +167,24 @@ main'''
         self.assertNotIn('AUTO=',result.stdout)
         result=self.shell(code,input='a\n3\n')
         self.assertNotIn('AUTO=',result.stdout)
+
+    def test_quick_install_routes_share_plans_and_return_to_main(self):
+        code=self.mocks()+'''notice(){ :; };installation_available(){ :; }
+install_protocol(){ echo "PLAN=$1/$2/$WIZARD_NODE_NAME/$WIZARD_BBR/$WIZARD_FIREWALL/$WIZARD_QR"; }
+xhttp_command(){ echo "XHTTP=$1/$XHTTP_NAME"; }
+deployment_apply_selected(){ echo "APPLIED=$*"; }
+main'''
+        result=self.shell(code,input='a1\ny\nA2\ny\na3\n\ny\na4\ny\na5\ny\nq\n')
+        for mode in ('1','2','3'):
+            self.assertEqual(result.stdout.count('PLAN='+mode+'/guided/SKYBYTE/0/0/0'),1)
+        self.assertIn('PLAN=1/guided-ipv6/SKYBYTE-IPv6/0/0/0',result.stdout)
+        self.assertIn('XHTTP=guided/SKYBYTE',result.stdout)
+        self.assertIn('APPLIED=0 0 0 xhttp',result.stdout)
+        self.assertEqual(result.stdout.count('SKYBYTE Manager v'),6)
+
+    def test_removed_shortcuts_cannot_dispatch(self):
+        for language in ('en_US','zh_CN'):
+            code=self.mocks()+'LANGUAGE_CHOICE='+language+';dispatch_action(){ echo LAUNCHED; };main'
+            result=self.shell(code,input='c\nC\n3\nb\n5\n0\nq\n')
+            for text in ('LAUNCHED','用户与配额','用户管理','Users and quotas','Account limits'):
+                self.assertNotIn(text,result.stdout)
