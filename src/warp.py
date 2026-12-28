@@ -266,7 +266,11 @@ def relay_normalize(outbound):
 def relay_import(source,trust=''):
     p=Path(source)
     if p.is_symlink() or not p.is_file() or p.stat().st_size>131072:raise ValueError('Invalid relay source file')
-    text=p.read_text().strip();pin=''
+    return relay_parse(p.read_text().strip(), trust)
+
+def relay_parse(text, trust=''):
+    """Parse in memory so a one-time QR never needs a temporary credential file."""
+    pin=''
     if text.startswith('{'):
         d=json.loads(text)
         if 'outbounds' in d:
@@ -524,6 +528,111 @@ def restore_routing(base,conf,snapshot,binary):
         if prior:atomic(base/'warp-state.json',prior)
         raise
 
+def shadowrocket_vless(user, host, number, name, q):
+    """Shadowrocket-native VLESS, shared by normal exports and HAProxy QR."""
+    address = '[' + host + ']' if ':' in host else host
+    authority = base64.b64encode(f'auto:{user}@{address}:{number}'.encode()).decode()
+    options = {'remarks': name, 'tls': '1', 'allowInsecure': '0', 'peer': q['sni']}
+    if q.get('security') == 'reality':
+        options.update(xtls='2', pbk=q['pbk'], sid=q['sid'], fp=q['fp'])
+    elif q.get('type') == 'ws':
+        options.update(obfs='websocket', obfsParam=q['host'], path=q['path'], alpn=q.get('alpn', 'http/1.1'))
+    return 'vless://' + authority + '?' + urllib.parse.urlencode(options, quote_via=urllib.parse.quote)
+"""Read-only HAProxy exports. A owns the TCP endpoint and B owns Reality."""
+
+class QrTargetMismatch(ValueError):
+    pass
+
+
+def qr_entry(value):
+    if not isinstance(value, str) or '%' in value:
+        raise ValueError('Invalid entry')
+    host = relay_address(value)
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    if not addr.is_global or addr.is_multicast:
+        raise ValueError('Public address required')
+    return host
+
+
+def qr_entry_hint(base, listen, peer):
+    # HAProxy also works with no sing-box installation on A. Never look up its IP online.
+    candidates = [listen]
+    path = base / 'state.json'
+    if not path.is_symlink() and path.is_file():
+        try:
+            if path.stat().st_size <= 131072:
+                candidates.append(json.loads(path.read_text()).get('ip'))
+        except (OSError, ValueError, AttributeError, RecursionError):
+            pass
+    for candidate in candidates:
+        try:
+            host = qr_entry(candidate)
+            if host != relay_address(peer):
+                return host
+        except ValueError:
+            pass
+    return ''
+
+
+def qr_landing(outbound, peer, peer_port):
+    node = relay_normalize(outbound)
+    if node['type'] != 'vless' or node.get('network') == 'udp':
+        raise ValueError('Expected TCP Reality/Vision')
+    if node['server'] != relay_address(peer) or node['server_port'] != int(peer_port):
+        raise QrTargetMismatch()
+    return node
+
+
+def qr_saved_landing(base, peer, peer_port):
+    state = read_state(base)
+    if not state or 'relay' not in state:
+        raise ValueError('No saved landing')
+    return qr_landing(state['relay'], peer, peer_port)
+
+
+def qr_action(base, action, args):
+    if action == 'relay_qr_info':
+        listen, peer, peer_port = args
+        try:
+            qr_saved_landing(base, peer, peer_port)
+            saved = 'yes'
+        except (ValueError, TypeError, KeyError, AttributeError, OSError, RecursionError):
+            saved = 'no'
+        print(saved + '|' + qr_entry_hint(base, listen, peer))
+        return
+    source, entry, number, peer, peer_port, name = args
+    try:
+        host = qr_entry(entry)
+    except ValueError:
+        raise SystemExit('请填写 A 的公网 IP 或域名，不带协议和端口。 / Enter only the public IP or hostname of A.') from None
+    if host == relay_address(peer) and int(number) == int(peer_port):
+        raise SystemExit('入口不能与落地完全相同。 / Entry and landing endpoints must differ.')
+    if source == 'saved':
+        node = qr_saved_landing(base, peer, peer_port)
+    elif source == 'paste':
+        with os.fdopen(3, 'rb') as pipe:
+            data = pipe.read(8193)
+        if len(data) > 8192 or not data.startswith(b'vless://'):
+            raise ValueError('Expected one VLESS URI')
+        text = data.decode('utf-8')
+        # Require an explicit SNI. Never silently replace B's handshake name with A.
+        uri = urllib.parse.urlsplit(text)
+        query = dict(urllib.parse.parse_qsl(uri.query, keep_blank_values=True))
+        if not (query.get('sni') if '@' in uri.netloc else query.get('peer')):
+            raise ValueError('Missing Reality SNI')
+        node = qr_landing(relay_parse(text), peer, peer_port)
+    else:
+        raise ValueError('Unknown QR source')
+    tls = node['tls']
+    reality = tls['reality']
+    query = dict(security='reality', sni=tls['server_name'], fp=tls['utls']['fingerprint'],
+                 pbk=reality['public_key'], sid=reality.get('short_id', ''))
+    label = f'{name} · HAProxy {number}'
+    print(shadowrocket_vless(node['uuid'], host, int(number), label, query), end='')
+
 def gateway(profile,port,target,binary,family='auto'):
     if family not in ('auto','4','6'):raise ValueError('Invalid native gateway family')
     p=configparser.ConfigParser(interpolation=None,strict=True)
@@ -575,6 +684,13 @@ if __name__=='__main__':
     elif action=='reconcile':
         s=read_state(base)
         if s:switch(base,conf,binary,s['mode'],s['port'],s['udp'],s['domains'],s.get('relay') if s.get('provider')=='relay' else None)
+    elif action in ('relay_qr_info', 'relay_qr'):
+        try:
+            qr_action(base, action, args)
+        except QrTargetMismatch:
+            raise SystemExit('落地地址或端口与规则 B 不一致。请核对规则和 B 的原始链接。 / Endpoint mismatch. Check the rule and original B link.') from None
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError, OSError):
+            raise SystemExit('无法生成二维码。请使用 B 的完整 VLESS Reality + Vision TCP 链接并保留 TLS 验证。 / Use B’s complete VLESS Reality + Vision TCP link with TLS verification enabled.') from None
     elif action.startswith('relay_'):
         try:
             if action=='relay_prepare':atomic(args[1],{'owner':RELAY_OWNER,'schema':1,'outbound':relay_import(args[0],args[2])})

@@ -106,7 +106,11 @@ def relay_normalize(outbound):
 def relay_import(source,trust=''):
     p=Path(source)
     if p.is_symlink() or not p.is_file() or p.stat().st_size>131072:raise ValueError('Invalid relay source file')
-    text=p.read_text().strip();pin=''
+    return relay_parse(p.read_text().strip(), trust)
+
+def relay_parse(text, trust=''):
+    """Parse in memory so a one-time QR never needs a temporary credential file."""
+    pin=''
     if text.startswith('{'):
         d=json.loads(text)
         if 'outbounds' in d:

@@ -8,7 +8,7 @@
 set -Eeuo pipefail
 umask 077
 SCRIPT_PATH="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/$(basename -- "${BASH_SOURCE[0]}")"
-MANAGER_VERSION=3.2.1
+MANAGER_VERSION=3.2.2
 CORE_RECOMMENDED=1.14.4
 BASE=/etc/singbox-v2
 CONF=/etc/sing-box/config.json
@@ -1160,7 +1160,11 @@ PY_NODE_PARAMETERS
 exports() (
  check_owned || return
  if command -v flock >/dev/null; then [[ ! -L $BASE/export.lock && ( ! -e $BASE/export.lock || -f $BASE/export.lock ) ]] || return 1; exec 8>"$BASE/export.lock"; flock 8; fi
- python3 - "$META" "$BASE" "$CONF" "${LANGUAGE_CHOICE:-zh_CN}" <<'PY'
+ client_payload exports
+)
+client_payload(){
+ case $1 in exports|primary-qr) ;; *) return 1;; esac
+ python3 - "$META" "$BASE" "$CONF" "${LANGUAGE_CHOICE:-zh_CN}" "$1" <<'PY'
 import copy,ipaddress,base64,json,os,sys,urllib.parse,subprocess,plistlib,uuid,re,tempfile
 s=json.load(open(sys.argv[1]));base=sys.argv[2];ip=s['ip']
 en=sys.argv[4]=='en_US'
@@ -1199,6 +1203,33 @@ if 'hysteria2' in inbound and inbound['hysteria2'].get('obfs'):
 h='hysteria2://{}@{}:{}?{}#{}'.format(urllib.parse.quote(s.get('hy2_password',''),safe=''),authority_ip,hp,urllib.parse.urlencode(dict({'sni':d,'insecure':'0'}, **({'pinSHA256':fingerprint} if fingerprint else {}),**hy2_extra)),urllib.parse.quote(hy2_name,safe=''))
 links=[] if mode=='0' else [v] if mode=='1' else [h] if mode=='2' else [v,h]
 link_names=[] if mode=='0' else [reality_name] if mode=='1' else [hy2_name] if mode=='2' else [reality_name,hy2_name]
+def shadowrocket_vless(user, host, number, name, q):
+    """Shadowrocket-native VLESS, shared by normal exports and HAProxy QR."""
+    address = '[' + host + ']' if ':' in host else host
+    authority = base64.b64encode(f'auto:{user}@{address}:{number}'.encode()).decode()
+    options = {'remarks': name, 'tls': '1', 'allowInsecure': '0', 'peer': q['sni']}
+    if q.get('security') == 'reality':
+        options.update(xtls='2', pbk=q['pbk'], sid=q['sid'], fp=q['fp'])
+    elif q.get('type') == 'ws':
+        options.update(obfs='websocket', obfsParam=q['host'], path=q['path'], alpn=q.get('alpn', 'http/1.1'))
+    return 'vless://' + authority + '?' + urllib.parse.urlencode(options, quote_via=urllib.parse.quote)
+def native_link(link, name):
+ u=urllib.parse.urlsplit(link)
+ if u.scheme!='vless':return link
+ q=dict(urllib.parse.parse_qsl(u.query))
+ return shadowrocket_vless(u.username,u.hostname,u.port,name,q)
+
+if sys.argv[5]=='primary-qr':
+ # Early return before all export file writes. Prefer the same first node as b → 4.
+ if not links:raise SystemExit(tr('本机没有 Reality 或 HY2 节点。','No local Reality or HY2 node.'))
+ route=config.get('route',{})
+ final=route.get('final')
+ if final in ('skybyte-relay','skybyte-warp'):status=final
+ elif final=='direct' and not route.get('rules') and any(o.get('tag')=='direct' and o.get('type')=='direct' for o in config.get('outbounds',[])):status='direct'
+ else:status='custom'
+ print(status)
+ print(native_link(links[0],link_names[0]),end='')
+ sys.exit(0)
 argo=None;argo_note=None;argo_name=node_name+'-Argo'
 argo_state=os.path.join(base,'argo-state.json');argo_conf=os.path.join(base,'argo-server.json')
 if os.path.isfile(argo_state):
@@ -1250,22 +1281,7 @@ if not links:
   if os.path.isfile(path):os.remove(path)
  message=argo_note or tr('尚无可用节点；请启动 Argo 隧道或添加直连协议。','No ready nodes; start Argo or add a direct protocol.')
  write('subscription-notes.txt',message+'\n');print(message);sys.exit(0)
-# Shadowrocket's native VLESS dialect: base64(auto:UUID@host:port).
-# Keep standard exports intact for existing consumers.
-rocket_links=[]
-for link,name in zip(links,link_names):
- u=urllib.parse.urlsplit(link)
- if u.scheme!='vless':
-  rocket_links.append(link);continue
- q=dict(urllib.parse.parse_qsl(u.query));host=u.hostname
- address='['+host+']' if ':' in host else host
- authority=base64.b64encode(('auto:'+u.username+'@'+address+':'+str(u.port)).encode()).decode()
- options={'remarks':name,'tls':'1','allowInsecure':'0','peer':q['sni']}
- if q.get('security')=='reality':
-  options.update(xtls='2',pbk=q['pbk'],sid=q['sid'],fp=q['fp'])
- elif q.get('type')=='ws':
-  options.update(obfs='websocket',obfsParam=q['host'],path=q['path'],alpn=q.get('alpn','http/1.1'))
- rocket_links.append('vless://'+authority+'?'+urllib.parse.urlencode(options,quote_via=urllib.parse.quote))
+rocket_links=[native_link(link, name) for link, name in zip(links, link_names)]
 rocket_text='\n'.join(rocket_links)+'\n'
 write('shadowrocket-native-nodes.txt',rocket_text)
 write('shadowrocket-native-subscription.txt',base64.b64encode(rocket_text.encode()).decode()+'\n')
@@ -1423,7 +1439,7 @@ for note in notes:print(('\033[1;33m' if color else '')+tr('提示：','NOTICE: 
 if notes:print(separator)
 
 PY
-)
+}
 
 bbr(){ need_root; confirm "$(L '更改系统 TCP 拥塞控制为 BBR、默认队列为 FQ？' 'Change system TCP congestion control to BBR and default qdisc to FQ?')" || return 0; bbr_apply; }
 bbr_apply(){ modprobe tcp_bbr 2>/dev/null || :; if ! sysctl -n net.ipv4.tcp_available_congestion_control | grep -qw bbr; then err "$(L '内核不支持 BBR' 'Kernel does not support BBR')"; return 1; fi
@@ -6642,7 +6658,11 @@ def relay_normalize(outbound):
 def relay_import(source,trust=''):
     p=Path(source)
     if p.is_symlink() or not p.is_file() or p.stat().st_size>131072:raise ValueError('Invalid relay source file')
-    text=p.read_text().strip();pin=''
+    return relay_parse(p.read_text().strip(), trust)
+
+def relay_parse(text, trust=''):
+    """Parse in memory so a one-time QR never needs a temporary credential file."""
+    pin=''
     if text.startswith('{'):
         d=json.loads(text)
         if 'outbounds' in d:
@@ -6900,6 +6920,111 @@ def restore_routing(base,conf,snapshot,binary):
         if prior:atomic(base/'warp-state.json',prior)
         raise
 
+def shadowrocket_vless(user, host, number, name, q):
+    """Shadowrocket-native VLESS, shared by normal exports and HAProxy QR."""
+    address = '[' + host + ']' if ':' in host else host
+    authority = base64.b64encode(f'auto:{user}@{address}:{number}'.encode()).decode()
+    options = {'remarks': name, 'tls': '1', 'allowInsecure': '0', 'peer': q['sni']}
+    if q.get('security') == 'reality':
+        options.update(xtls='2', pbk=q['pbk'], sid=q['sid'], fp=q['fp'])
+    elif q.get('type') == 'ws':
+        options.update(obfs='websocket', obfsParam=q['host'], path=q['path'], alpn=q.get('alpn', 'http/1.1'))
+    return 'vless://' + authority + '?' + urllib.parse.urlencode(options, quote_via=urllib.parse.quote)
+"""Read-only HAProxy exports. A owns the TCP endpoint and B owns Reality."""
+
+class QrTargetMismatch(ValueError):
+    pass
+
+
+def qr_entry(value):
+    if not isinstance(value, str) or '%' in value:
+        raise ValueError('Invalid entry')
+    host = relay_address(value)
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    if not addr.is_global or addr.is_multicast:
+        raise ValueError('Public address required')
+    return host
+
+
+def qr_entry_hint(base, listen, peer):
+    # HAProxy also works with no sing-box installation on A. Never look up its IP online.
+    candidates = [listen]
+    path = base / 'state.json'
+    if not path.is_symlink() and path.is_file():
+        try:
+            if path.stat().st_size <= 131072:
+                candidates.append(json.loads(path.read_text()).get('ip'))
+        except (OSError, ValueError, AttributeError, RecursionError):
+            pass
+    for candidate in candidates:
+        try:
+            host = qr_entry(candidate)
+            if host != relay_address(peer):
+                return host
+        except ValueError:
+            pass
+    return ''
+
+
+def qr_landing(outbound, peer, peer_port):
+    node = relay_normalize(outbound)
+    if node['type'] != 'vless' or node.get('network') == 'udp':
+        raise ValueError('Expected TCP Reality/Vision')
+    if node['server'] != relay_address(peer) or node['server_port'] != int(peer_port):
+        raise QrTargetMismatch()
+    return node
+
+
+def qr_saved_landing(base, peer, peer_port):
+    state = read_state(base)
+    if not state or 'relay' not in state:
+        raise ValueError('No saved landing')
+    return qr_landing(state['relay'], peer, peer_port)
+
+
+def qr_action(base, action, args):
+    if action == 'relay_qr_info':
+        listen, peer, peer_port = args
+        try:
+            qr_saved_landing(base, peer, peer_port)
+            saved = 'yes'
+        except (ValueError, TypeError, KeyError, AttributeError, OSError, RecursionError):
+            saved = 'no'
+        print(saved + '|' + qr_entry_hint(base, listen, peer))
+        return
+    source, entry, number, peer, peer_port, name = args
+    try:
+        host = qr_entry(entry)
+    except ValueError:
+        raise SystemExit('请填写 A 的公网 IP 或域名，不带协议和端口。 / Enter only the public IP or hostname of A.') from None
+    if host == relay_address(peer) and int(number) == int(peer_port):
+        raise SystemExit('入口不能与落地完全相同。 / Entry and landing endpoints must differ.')
+    if source == 'saved':
+        node = qr_saved_landing(base, peer, peer_port)
+    elif source == 'paste':
+        with os.fdopen(3, 'rb') as pipe:
+            data = pipe.read(8193)
+        if len(data) > 8192 or not data.startswith(b'vless://'):
+            raise ValueError('Expected one VLESS URI')
+        text = data.decode('utf-8')
+        # Require an explicit SNI. Never silently replace B's handshake name with A.
+        uri = urllib.parse.urlsplit(text)
+        query = dict(urllib.parse.parse_qsl(uri.query, keep_blank_values=True))
+        if not (query.get('sni') if '@' in uri.netloc else query.get('peer')):
+            raise ValueError('Missing Reality SNI')
+        node = qr_landing(relay_parse(text), peer, peer_port)
+    else:
+        raise ValueError('Unknown QR source')
+    tls = node['tls']
+    reality = tls['reality']
+    query = dict(security='reality', sni=tls['server_name'], fp=tls['utls']['fingerprint'],
+                 pbk=reality['public_key'], sid=reality.get('short_id', ''))
+    label = f'{name} · HAProxy {number}'
+    print(shadowrocket_vless(node['uuid'], host, int(number), label, query), end='')
+
 def gateway(profile,port,target,binary,family='auto'):
     if family not in ('auto','4','6'):raise ValueError('Invalid native gateway family')
     p=configparser.ConfigParser(interpolation=None,strict=True)
@@ -6951,6 +7076,13 @@ if __name__=='__main__':
     elif action=='reconcile':
         s=read_state(base)
         if s:switch(base,conf,binary,s['mode'],s['port'],s['udp'],s['domains'],s.get('relay') if s.get('provider')=='relay' else None)
+    elif action in ('relay_qr_info', 'relay_qr'):
+        try:
+            qr_action(base, action, args)
+        except QrTargetMismatch:
+            raise SystemExit('落地地址或端口与规则 B 不一致。请核对规则和 B 的原始链接。 / Endpoint mismatch. Check the rule and original B link.') from None
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError, OSError):
+            raise SystemExit('无法生成二维码。请使用 B 的完整 VLESS Reality + Vision TCP 链接并保留 TLS 验证。 / Use B’s complete VLESS Reality + Vision TCP link with TLS verification enabled.') from None
     elif action.startswith('relay_'):
         try:
             if action=='relay_prepare':atomic(args[1],{'owner':RELAY_OWNER,'schema':1,'outbound':relay_import(args[0],args[2])})
@@ -7686,9 +7818,8 @@ relay_menu() (
  esac
  rm -rf "$stage";return "$rc"
 )
-haproxy_engine(){
- local output rc=0
- output=$(python3 - "$BASE" "$SYSTEMD_DIR" "$HAPROXY_BIN" "$CONF" "$@" 2>&1 <<'PY_HAPROXY'
+haproxy_backend(){
+ python3 - "$BASE" "$SYSTEMD_DIR" "$HAPROXY_BIN" "$CONF" "$@" <<'PY_HAPROXY'
 """Owned HAProxy TCP passthrough; never terminate TLS or import node credentials."""
 import contextlib
 import fcntl
@@ -8064,6 +8195,11 @@ class Relay:
     def run(self, action, args):
         state = self.guard()
         if action == 'guard': return
+        if action == 'qr_rules':
+            # normalize() rules out control characters in names and endpoints.
+            for r in (state or {'rules': []})['rules']:
+                print(r['listen'], r['port'], r['peer'], r['peer_port'], r['name'], sep='\t')
+            return
         if action == 'purge' and state is None: return
         if action == 'check_id':
             if not state or args[0] not in {r['id'] for r in state['rules']}:
@@ -8134,7 +8270,10 @@ if __name__ == '__main__':
         print('HAProxy: ' + str(error), file=sys.stderr)
         sys.exit(1)
 PY_HAPROXY
- ) || rc=$?
+}
+haproxy_engine(){
+ local output rc=0
+ output=$(haproxy_backend "$@" 2>&1) || rc=$?
  if ((rc));then err "$output";return "$rc";fi
  [[ -z $output ]] || printf '%s%s%s\n' "$YELLOW" "$output" "$RESET"
  return 0
@@ -8188,8 +8327,106 @@ haproxy_add(){
  fi
  printf '%s' "$YELLOW"
  say "A 转发端口：TCP ${port}；B 节点端口：TCP ${peer_port}。请在云防火墙放行 A 的入口及 A → B 的 TCP 连接。" "A entry: TCP $port; B node: TCP $peer_port. Allow A ingress and A → B TCP access in provider firewalls."
+ say '小火箭可在本菜单选 13 生成 Reality 透传二维码，选 14 查看 A 的主节点二维码。' 'For Shadowrocket, use 13 for the Reality passthrough QR or 14 for the local primary QR.'
  say '手机复制 B 的节点，仅把连接地址与端口改为 A 的公网地址和转发端口；保留 B 的认证、SNI、Reality 公钥及证书验证。' "On your phone, copy B's node and change only the connection address/port to A's public address/forwarding port. Retain B's authentication, SNI, Reality public key and certificate verification."
  printf '%s' "$RESET"
+}
+# Keep credentials out of files, arguments, tracing and the normal node exports.
+haproxy_qr() (
+ set +ax
+ local rows row listen port peer peer_port label selection=1 info hint entry source='paste' choice link='' uri
+ export -n link uri
+ local -a rules
+ rows=$(haproxy_backend qr_rules) || return 1
+ if [[ -z $rows ]];then
+  say '还没有透传规则。请先在本菜单选 1 添加 TCP 规则。' 'No passthrough rules. Choose 1 to add a TCP rule first.'
+  return 0
+ fi
+ mapfile -t rules <<< "$rows"
+ say '小火箭透传二维码 · VLESS + Reality + Vision（TCP）' 'Shadowrocket passthrough QR · VLESS + Reality + Vision (TCP)'
+ say '仅在本机生成，不修改直连节点、订阅或转发规则。' 'Generated locally. Direct nodes, subscriptions and forwarding rules stay unchanged.'
+ for row in "${!rules[@]}";do
+  IFS=$'\t' read -r listen port peer peer_port label <<< "${rules[row]}"
+  printf ' %d. %s | A TCP %s → B %s (%s)\n' "$((row+1))" "$label" "$port" "$peer" "$peer_port"
+ done
+ if (( ${#rules[@]} > 1 ));then
+  prompt_read "$(L '选择规则序号（0 返回）> ' 'Rule number (0 to go back) > ')" selection || return 0
+  [[ -n $selection && $selection != 0 ]] || return 0
+  if [[ ! $selection =~ ^[1-9][0-9]?$ ]] || (( selection > ${#rules[@]} ));then
+   err "$(L '规则序号无效' 'Invalid rule number')";return 1
+  fi
+ fi
+ IFS=$'\t' read -r listen port peer peer_port label <<< "${rules[selection-1]}"
+ info=$(warp_engine relay_qr_info "$listen" "$peer" "$peer_port") || return 1
+ hint=${info#*|}
+ say '请核对 A 的公网入口。只填 IP 或域名，端口取自规则。' 'Check the public entry address of A. Enter only the IP or hostname. The port comes from the rule.'
+ prompt_read "$(L 'A 公网地址' 'A public address')${hint:+ [$hint]} $(L '（0 返回）> ' '(0 to go back) > ')" entry || return 0
+ entry=${entry:-$hint}
+ [[ $entry != 0 ]] || return 0
+ [[ -n $entry ]] || { err "$(L '请填写入口 A 的公网 IP 或域名。' 'Enter the public IP or hostname of A.')";return 1; }
+ entry=$(rescue_engine address "$entry" 2>/dev/null) || { err "$(L '地址无效，请只填 A 的公网 IP 或域名。' 'Invalid address. Use a public IP or hostname only.')";return 1; }
+ if [[ ${info%%|*} == yes ]];then
+  prompt_options '1. 使用 d → 10 已保存的匹配落地节点（默认）
+2. 粘贴 B 的新链接，仅本次使用
+0. 返回' '1. Use matching landing saved in d → 10 (default)
+2. Paste a fresh B link for this QR only
+0. Back'
+  prompt_read '> ' choice || return 0
+  case ${choice:-1} in
+   1) source=saved;;2) source='paste';;0) return 0;;
+   *) err "$(L '无效选项' 'Invalid option')";return 1;;
+  esac
+ fi
+ if [[ $source == paste ]];then
+  say '在 B 上选 b → 1，复制与规则目标地址和端口一致的 Reality 链接（vless://）。' 'On B, choose b → 1 and copy the Reality link (vless://) matching the destination address and port in the rule.'
+  say '支持标准和小火箭专用链接。隐藏输入，仅本次使用，回车留空取消。' 'Standard and Shadowrocket links are accepted. Hidden, one-time input. Leave blank to cancel.'
+  IFS= prompt_read 'B vless:// > ' link secret || return 0
+  echo
+  [[ -n $link ]] || return 0
+ fi
+ uri=$(printf '%s' "$link" | warp_engine relay_qr "$source" "$entry" "$port" "$peer" "$peer_port" "$label" 3<&0) || return 1
+ unset link
+ [[ $uri == vless://* ]] || return 1
+ printf '\n%s · HAProxy %s | %s → %s\n' "$label" "$port" "$entry" "$peer"
+ warn "$(L '二维码含 B 的节点凭据，请勿公开。扫码后选择新节点即可。' 'The QR contains credentials for B. Keep it private and select the new node after scanning.')"
+ printf '%s' "$uri" | terminal_qr || return 1
+ unset uri
+ haproxy_scan_pause
+)
+
+haproxy_local_qr() (
+ set +ax
+ local data route uri
+ export -n data uri
+ check_owned || return 1
+ data=$(client_payload primary-qr) || return 1
+ route=${data%%$'\n'*}
+ uri=${data#*$'\n'}
+ unset data
+ case $uri in
+  vless://*) say 'A 本机主节点 · Reality + Vision' 'A local primary node · Reality + Vision';;
+  hysteria2://*) say 'A 本机主节点 · HY2（请核实证书信任）' 'A local primary node · HY2 (verify certificate trust)';;
+  *) return 1;;
+ esac
+ case $route in
+  direct) ok "$(L '本机主节点当前配置为直连出口。' 'The local primary node is configured for direct egress.')";;
+  skybyte-relay) warn "$(L '当前为全局中转，两个节点可能使用相同出口。若需本机直出，在 d → 10 → 4 恢复直连，会影响现有用户。' 'Global relay is active. Both nodes may use the same exit. Restoring direct egress in d → 10 → 4 affects existing users.')";;
+  skybyte-warp) warn "$(L '本机主节点使用全局 WARP，请在 d → 9 核对出站。' 'Global WARP is active on the local node. Check d → 9.')";;
+  *) warn "$(L '本机主节点使用分流或自定义路由，请核对实际出口。' 'Selective or custom routing is configured. Verify the actual exit.')";;
+ esac
+ warn "$(L '二维码含本机节点凭据，请勿公开。仅显示原节点，未更改路由。' 'Keep this QR private. It shows the existing node and leaves routing unchanged.')"
+ printf '%s' "$uri" | terminal_qr || return 1
+ unset uri
+ haproxy_scan_pause
+)
+
+haproxy_scan_pause(){
+ local choice
+ if [[ -t 0 && -t 1 ]];then
+  # The QR is complete. Do not block other operations while the user scans.
+  if [[ -n ${SKYBYTE_SESSION_FILE:-} ]];then flock -u 9 || return 1;fi
+  prompt_read "$(L '扫码后按回车返回。' 'Press Enter after scanning.')" choice || :
+ fi
 }
 haproxy_help(){
  printf '%s' "$YELLOW"
@@ -8211,6 +8448,12 @@ Path: phone → A HAProxy TCP forwarder → B node → website.
    fingerprint and certificate verification settings. A does not need B's private key.
 5. Connect with the edited node in Shadowrocket. Websites should see B's actual exit IP.
    B handles node authentication. Keep its credentials private.
+
+For the local primary QR and egress status, choose 14.
+For VLESS + Reality + Vision, choose 13 on A to generate a separate Shadowrocket QR.
+Select the rule, verify A’s public address and use the matching saved d → 10 node
+or paste B’s original link from b → 1. Direct exports and subscriptions are unchanged.
+Keep the QR private. The QR alone does not verify connectivity.
 
 This mode passes TCP bytes without terminating TLS. A does not require B's public CA file;
 the phone must still securely trust B's certificate if B uses self-signed TLS.
@@ -8243,6 +8486,11 @@ A：线路较好的中转服务器。B：住宅 IP 落地服务器。
 5. 小火箭连接修改后的节点，网站看到的出口应为 B。
    节点认证由 B 负责，请妥善保管节点凭据。
 
+选 14 可查看本机主节点二维码及出站状态。若原节点开启全局中转，两条线路可能共用出口。
+使用 VLESS + Reality + Vision 时，可在 A 选 13 生成独立的小火箭透传二维码。
+选择规则，核对 A 公网地址，复用 d → 10 已保存的匹配节点，或粘贴 B 的 b → 1 原始链接。
+不会更改直连导出和订阅。请勿公开二维码。扫码后仍需连接测试。
+
 此模式原样转发 TCP 数据，不终止 TLS。A 不需要复制 B 的公开 CA 文件；
 如果 B 使用自签名 TLS，手机仍需安全地信任 B 的证书。
 不转发 HY2 / QUIC / 原生 UDP；TCP 节点内封装的 UDP 能否使用取决于 B 与客户端。
@@ -8267,14 +8515,14 @@ haproxy_menu(){
  printf '%s' "$YELLOW"
  say 'TCP 透传：手机使用 B 的节点参数，连接 A 的转发端口；由 B 验证凭据。' "TCP passthrough: the phone uses B's node parameters through A's forwarding port; B verifies the credentials."
  printf '%s' "$RESET"
- prompt_options $' 1. 添加 TCP 规则\n 2. 修改 TCP 规则\n 3. 规则与状态\n 4. 启动与开机自启\n 5. 停止并关闭自启\n 6. 重启\n 7. 测试 B 的 TCP 连接\n 8. 删除规则\n 9. 备份\n10. 恢复\n11. 卸载 HAProxy 中转\n12. 使用说明\n 0. 返回' $' 1. Add TCP rule\n 2. Edit TCP rule\n 3. Rules/status\n 4. Start/enable at boot\n 5. Stop/disable at boot\n 6. Restart\n 7. Test B TCP\n 8. Remove rule\n 9. Backup\n10. Restore\n11. Uninstall HAProxy relay\n12. Usage guide\n 0. Back'
+ prompt_options $' 1. 添加 TCP 规则\n 2. 修改 TCP 规则\n 3. 规则与状态\n 4. 启动与开机自启\n 5. 停止并关闭自启\n 6. 重启\n 7. 测试 B 的 TCP 连接\n 8. 删除规则\n 9. 备份\n10. 恢复\n11. 卸载 HAProxy 中转\n12. 使用说明\n13. 生成小火箭透传二维码（Reality + Vision）\n14. 查看本机主节点二维码与出站状态\n 0. 返回' $' 1. Add TCP rule\n 2. Edit TCP rule\n 3. Rules/status\n 4. Start/enable at boot\n 5. Stop/disable at boot\n 6. Restart\n 7. Test B TCP\n 8. Remove rule\n 9. Backup\n10. Restore\n11. Uninstall HAProxy relay\n12. Usage guide\n13. Generate Shadowrocket passthrough QR (Reality + Vision)\n14. Local primary QR and egress status\n 0. Back'
  [[ ${1:-} != --menu ]] || return 0
  prompt_read '> ' choice || return 0
  else
   choice=$1
  fi
  case $choice in
-  0) return 0;;12) haproxy_help;;
+  0) return 0;;12) haproxy_help;;13) haproxy_qr;;14) haproxy_local_qr;;
   1) haproxy_add;;
   2) haproxy_engine list;prompt_read "$(L '要修改的规则 ID（重新填写该规则参数）：' 'Rule ID to edit (re-enter its parameters): ')" value || return 0;[[ $value =~ ^[a-f0-9]{12}$ ]] || { err "$(L '规则 ID 无效' 'Invalid rule ID')";return 1; };haproxy_engine check_id "$value" && haproxy_add "$value";;
   3) haproxy_engine list;[[ ! -d $BASE/haproxy ]] || systemctl --no-pager status skybyte-haproxy.service || :;;
@@ -10523,7 +10771,7 @@ XHTTP: a → 3 starts guided deployment; a → 6 selects manual parameters; b �
 9. Versions: main f → 1 selects this release's tested core, latest stable or a specific version/downgrade. Every managed config must validate; f → 9 schedules manager notifications. f → 10 schedules sing-box upgrades. Both start off.
 10. Resources: main d → 7 shows processes, RAM, cgroup limits and load.
 11. Residential landing / VPS relay: main d → 10, then 7 to paste an HTTP, HTTPS or SOCKS5 proxy, or 6 for help. Import one Reality/Vision or HY2 landing URI/JSON. Clients connect to this VPS and destinations see the landing exit. Self-signed HY2 requires trusted public certificate material. Relay and WARP are alternative routing policies; failed relay traffic has no automatic direct fallback. Measure both links before judging speed.
-12. HAProxy TCP passthrough: main d → 11, then 12 for help. A may run only the TCP forwarder; B runs the authenticated Reality/Trojan node. On the phone, keep B's credentials/SNI/TLS trust and change only the address/port to A. HY2/raw UDP are unsupported. This menu has separate backup/restore/uninstall controls; full sing-box backups include a haproxy subdirectory for separate restoration.
+12. HAProxy TCP passthrough: main d → 11, then 12 for help, 13 for the passthrough Reality + Vision QR or 14 for the local primary QR. A may run only the TCP forwarder; B runs the authenticated Reality/Trojan node. On the phone, keep B's credentials/SNI/TLS trust and change only the address/port to A. HY2/raw UDP are unsupported. This menu has separate backup/restore/uninstall controls; full sing-box backups include a haproxy subdirectory for separate restoration.
 13. Reality target checks: main d → 12. Check configured targets or a custom hostname/port/SNI; verify DNS, TCP, TLS 1.3, certificate and HTTP/2. Read-only, with bounded network timeouts; this does not test client-to-VPS connectivity.
 14. Node parameters: main b → 7 shows UUID/public key/short ID/SNI. Important data is stored on this VPS: keep it private and install/enable a firewall through d → 2 after allowing SSH and node ports.
 15. Installation checks run automatically; there is no separate preflight menu. New installs and Reality additions run preflight checks; local binds do not prove public inbound access. Use the version-pinned install command in the release README.
@@ -10543,7 +10791,7 @@ XHTTP：a → 3 自动部署；a → 6 手动安装；b → 11 管理节点。�
 9. 版本：主菜单f → 1选脚本已验证版本（可能降级）、最新稳定版或指定版本/降级，须检查全部托管配置。f → 9 定时检查管理脚本，f → 10 定时更新 sing-box 内核，默认均关闭。
 10. 资源：主菜单 d → 7 查看进程、内存、cgroup 限制与负载。
 11. 住宅落地 / VPS 中转：主菜单d → 10，选 7 粘贴 HTTP / HTTPS / SOCKS5 代理，选 6 查看说明。也可选 1 导入一个 Reality/Vision 或 HY2 落地链接/JSON。客户端连接本 VPS，网站看到落地出口。自签名 HY2 须提供可信公开证书；中转与 WARP 分流择一启用，中转失败不自动直连。速度需按两段链路实测。
-12. HAProxy TCP 透传：主菜单d → 11，再选12查看说明。A 可只运行 TCP 转发，B 运行带认证的 Reality/Trojan 节点；手机保留 B 的认证、SNI及TLS验证，仅改连接地址和端口为 A。不支持 HY2/原生UDP。本菜单可单独备份、恢复与卸载，完整 sing-box 备份中的 haproxy 子目录需单独恢复。
+12. HAProxy TCP 透传：主菜单d → 11，选 12 查看说明，13 生成小火箭透传二维码，14 查看本机主节点二维码和出站状态。A 可只运行 TCP 转发，B 运行带认证的 Reality/Trojan 节点；手机保留 B 的认证、SNI及TLS验证，仅改连接地址和端口为 A。不支持 HY2/原生UDP。本菜单可单独备份、恢复与卸载，完整 sing-box 备份中的 haproxy 子目录需单独恢复。
 13. Reality 握手检测：主菜单 d → 12。检测当前目标或自定义域名/端口/SNI；检查 DNS、TCP、TLS 1.3、证书和 HTTP/2。只读且有网络超时，不代表客户端到 VPS 已连通。
 14. 节点参数：主菜单 b → 7 查看 UUID、公钥、Short ID 和 SNI。重要数据保存在本 VPS，请做好保密；务必通过 d → 2 安装并启用防火墙，先放行 SSH 和实际节点端口。
 15. 新装及追加 Reality 会自动检查，独立的安装前检测菜单已移除。端口可绑定不等于公网入站连通；请从发布版 README 复制带版本和校验值的命令。

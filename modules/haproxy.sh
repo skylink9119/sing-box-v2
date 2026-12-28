@@ -1,9 +1,11 @@
-haproxy_engine(){
- local output rc=0
- output=$(python3 - "$BASE" "$SYSTEMD_DIR" "$HAPROXY_BIN" "$CONF" "$@" 2>&1 <<'PY_HAPROXY'
+haproxy_backend(){
+ python3 - "$BASE" "$SYSTEMD_DIR" "$HAPROXY_BIN" "$CONF" "$@" <<'PY_HAPROXY'
 # @include haproxy.py
 PY_HAPROXY
- ) || rc=$?
+}
+haproxy_engine(){
+ local output rc=0
+ output=$(haproxy_backend "$@" 2>&1) || rc=$?
  if ((rc));then err "$output";return "$rc";fi
  [[ -z $output ]] || printf '%s%s%s\n' "$YELLOW" "$output" "$RESET"
  return 0
@@ -57,9 +59,11 @@ haproxy_add(){
  fi
  printf '%s' "$YELLOW"
  say "A 转发端口：TCP ${port}；B 节点端口：TCP ${peer_port}。请在云防火墙放行 A 的入口及 A → B 的 TCP 连接。" "A entry: TCP $port; B node: TCP $peer_port. Allow A ingress and A → B TCP access in provider firewalls."
+ say '小火箭可在本菜单选 13 生成 Reality 透传二维码，选 14 查看 A 的主节点二维码。' 'For Shadowrocket, use 13 for the Reality passthrough QR or 14 for the local primary QR.'
  say '手机复制 B 的节点，仅把连接地址与端口改为 A 的公网地址和转发端口；保留 B 的认证、SNI、Reality 公钥及证书验证。' "On your phone, copy B's node and change only the connection address/port to A's public address/forwarding port. Retain B's authentication, SNI, Reality public key and certificate verification."
  printf '%s' "$RESET"
 }
+# @include modules/haproxy_qr.sh
 haproxy_help(){
  printf '%s' "$YELLOW"
  if [[ ${LANGUAGE_CHOICE:-zh_CN} == en_US ]];then cat <<'HAPROXY_HELP_EN'
@@ -80,6 +84,12 @@ Path: phone → A HAProxy TCP forwarder → B node → website.
    fingerprint and certificate verification settings. A does not need B's private key.
 5. Connect with the edited node in Shadowrocket. Websites should see B's actual exit IP.
    B handles node authentication. Keep its credentials private.
+
+For the local primary QR and egress status, choose 14.
+For VLESS + Reality + Vision, choose 13 on A to generate a separate Shadowrocket QR.
+Select the rule, verify A’s public address and use the matching saved d → 10 node
+or paste B’s original link from b → 1. Direct exports and subscriptions are unchanged.
+Keep the QR private. The QR alone does not verify connectivity.
 
 This mode passes TCP bytes without terminating TLS. A does not require B's public CA file;
 the phone must still securely trust B's certificate if B uses self-signed TLS.
@@ -112,6 +122,11 @@ A：线路较好的中转服务器。B：住宅 IP 落地服务器。
 5. 小火箭连接修改后的节点，网站看到的出口应为 B。
    节点认证由 B 负责，请妥善保管节点凭据。
 
+选 14 可查看本机主节点二维码及出站状态。若原节点开启全局中转，两条线路可能共用出口。
+使用 VLESS + Reality + Vision 时，可在 A 选 13 生成独立的小火箭透传二维码。
+选择规则，核对 A 公网地址，复用 d → 10 已保存的匹配节点，或粘贴 B 的 b → 1 原始链接。
+不会更改直连导出和订阅。请勿公开二维码。扫码后仍需连接测试。
+
 此模式原样转发 TCP 数据，不终止 TLS。A 不需要复制 B 的公开 CA 文件；
 如果 B 使用自签名 TLS，手机仍需安全地信任 B 的证书。
 不转发 HY2 / QUIC / 原生 UDP；TCP 节点内封装的 UDP 能否使用取决于 B 与客户端。
@@ -136,14 +151,14 @@ haproxy_menu(){
  printf '%s' "$YELLOW"
  say 'TCP 透传：手机使用 B 的节点参数，连接 A 的转发端口；由 B 验证凭据。' "TCP passthrough: the phone uses B's node parameters through A's forwarding port; B verifies the credentials."
  printf '%s' "$RESET"
- prompt_options $' 1. 添加 TCP 规则\n 2. 修改 TCP 规则\n 3. 规则与状态\n 4. 启动与开机自启\n 5. 停止并关闭自启\n 6. 重启\n 7. 测试 B 的 TCP 连接\n 8. 删除规则\n 9. 备份\n10. 恢复\n11. 卸载 HAProxy 中转\n12. 使用说明\n 0. 返回' $' 1. Add TCP rule\n 2. Edit TCP rule\n 3. Rules/status\n 4. Start/enable at boot\n 5. Stop/disable at boot\n 6. Restart\n 7. Test B TCP\n 8. Remove rule\n 9. Backup\n10. Restore\n11. Uninstall HAProxy relay\n12. Usage guide\n 0. Back'
+ prompt_options $' 1. 添加 TCP 规则\n 2. 修改 TCP 规则\n 3. 规则与状态\n 4. 启动与开机自启\n 5. 停止并关闭自启\n 6. 重启\n 7. 测试 B 的 TCP 连接\n 8. 删除规则\n 9. 备份\n10. 恢复\n11. 卸载 HAProxy 中转\n12. 使用说明\n13. 生成小火箭透传二维码（Reality + Vision）\n14. 查看本机主节点二维码与出站状态\n 0. 返回' $' 1. Add TCP rule\n 2. Edit TCP rule\n 3. Rules/status\n 4. Start/enable at boot\n 5. Stop/disable at boot\n 6. Restart\n 7. Test B TCP\n 8. Remove rule\n 9. Backup\n10. Restore\n11. Uninstall HAProxy relay\n12. Usage guide\n13. Generate Shadowrocket passthrough QR (Reality + Vision)\n14. Local primary QR and egress status\n 0. Back'
  [[ ${1:-} != --menu ]] || return 0
  prompt_read '> ' choice || return 0
  else
   choice=$1
  fi
  case $choice in
-  0) return 0;;12) haproxy_help;;
+  0) return 0;;12) haproxy_help;;13) haproxy_qr;;14) haproxy_local_qr;;
   1) haproxy_add;;
   2) haproxy_engine list;prompt_read "$(L '要修改的规则 ID（重新填写该规则参数）：' 'Rule ID to edit (re-enter its parameters): ')" value || return 0;[[ $value =~ ^[a-f0-9]{12}$ ]] || { err "$(L '规则 ID 无效' 'Invalid rule ID')";return 1; };haproxy_engine check_id "$value" && haproxy_add "$value";;
   3) haproxy_engine list;[[ ! -d $BASE/haproxy ]] || systemctl --no-pager status skybyte-haproxy.service || :;;

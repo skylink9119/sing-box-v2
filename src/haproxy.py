@@ -302,6 +302,11 @@ class Relay:
     def run(self, action, args):
         state = self.guard()
         if action == 'guard': return
+        if action == 'qr_rules':
+            # normalize() rules out control characters in names and endpoints.
+            for r in (state or {'rules': []})['rules']:
+                print(r['listen'], r['port'], r['peer'], r['peer_port'], r['name'], sep='\t')
+            return
         if action == 'purge' and state is None: return
         if action == 'check_id':
             if not state or args[0] not in {r['id'] for r in state['rules']}:

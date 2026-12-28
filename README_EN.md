@@ -20,7 +20,7 @@
 
 ---
 
-# SKYBYTE Manager v3.2.1
+# SKYBYTE Manager v3.2.2
 
 On a systemd-based Debian or Ubuntu VPS, run the local file as root with `bash singbox-v2.sh`. Use `sb` next time. The short installer fetches the published release, which may differ from this build.
 
@@ -158,13 +158,13 @@ This command installs curl and CA certificates through APT if curl is missing.
 
 <!-- SKYBYTE_INSTALL_COMMAND_START -->
 ```bash
-(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.2.1/bootstrap.sh' -o "$f"; printf '%s  %s\n' '540c5ea9783e463744865c1646a83e0eb13b2296af2e2f3088e68cb28ab13ef7' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
+(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.2.2/bootstrap.sh' -o "$f"; printf '%s  %s\n' 'b04ee2f80bb728b60b4fb7d3c8f39cb15a811dca57a013eb78ea034a3445fb72' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
 ```
 <!-- SKYBYTE_INSTALL_COMMAND_END -->
 
 [`bootstrap.sh`](bootstrap.sh) handles detailed system checks, error messages and temporary-file cleanup. Installation or download failure stops execution, while input remains available for the language prompt and menus. Working APT repositories are required when curl is missing.
 
-The command targets the exact v3.2.1 GitHub release and checks the SHA-256 digest of its bootstrap before running it. Obtain it from a trusted copy of this README. To review an unpublished build, check out the source and run `python3 scripts/build.py --check`.
+The command targets the exact v3.2.2 GitHub release and checks the SHA-256 digest of its bootstrap before running it. Obtain it from a trusted copy of this README. To review an unpublished build, check out the source and run `python3 scripts/build.py --check`.
 
 </details>
 
@@ -430,7 +430,7 @@ Restore retains current subscription tokens. HTTPS certificate snapshots are sav
 
 ```bash
 python3 scripts/build.py --check
-python3 scripts/package_release.py --output /tmp/skybyte-release-3.2.1
+python3 scripts/package_release.py --output /tmp/skybyte-release-3.2.2
 ```
 
 Packaging includes only bootstrap.sh, install.sh, the full bundle, public rule catalog and SHA256SUMS, never runtime state or credentials.
@@ -509,8 +509,17 @@ Phone → A HAProxy TCP forwarder → B node → website
 1. **Prepare B.** This manager can install Reality/Vision; an existing Trojan/TCP node from another tool also works. Keep B's egress direct to retain the residential IP and allow B's actual node TCP port from A.
 2. **Add forwarding on A.** Open **d → 11 → 1**. Enter the name, A's listen IP and forwarding port, and B's IP/hostname and TCP node port. Defaults: A listens on `0.0.0.0:8443`; B uses port `443`. IPv6 listen `::` is IPv6-only. One rule per entry port, up to 16 rules; Enter accepts the default name.
 3. **Type `y` to enable.** Busy ports, ports reserved by managed TCP nodes, obvious local loops and B's TCP reachability are checked. The configuration must pass `haproxy -c`. Failures leave previous configuration; restart failures restore previous files, activity and boot state. Changes briefly interrupt forwarded connections. Active UFW gets an allow rule for the new TCP port; configure provider firewalls separately.
-4. **Edit B's node on the phone.** Copy B's node and change only the connection address to **A's public IP/hostname** and the connection port to **A's forwarding port**. Keep B's UUID/password, SNI, Reality public key/Short ID, fingerprint and certificate verification. A stores no node authentication/private key and needs no B CA file. For self-signed TLS on B, the phone must still securely trust B's certificate.
-5. **Verify the connection.** The destination should see the address of B. B authenticates the connection.
+4. **Import each node in Shadowrocket.** Run `sb` on A and open **d → 11**. Choose the corresponding QR below. For Trojan, copy B’s node and manually replace only its address and port with A’s public address and forwarding port. Keep authentication, SNI and certificate verification, including trusted self-signed certificates where applicable.
+5. **Check both exit addresses on the phone.** Select each node, reconnect and check the public IP.
+
+| Menu on A | QR contents | Use |
+| --- | --- | --- |
+| **13  Generate Shadowrocket passthrough QR** | A’s public address and rule port with B’s VLESS + Reality + Vision credentials | Reach B via HAProxy on A. The label contains the rule name and entry port |
+| **14  Local primary QR and egress status** | The same first local node as `b → 4`, preferring Reality and using HY2 for HY2-only setups | Connect to A’s existing primary node and review its egress policy |
+
+For **13**, a single rule is selected automatically. With multiple rules, select one by number. Verify A’s public IP or hostname. The rule supplies the port. Press Enter to reuse a matching Reality node previously saved under `d → 10`, or choose 2 to use a fresh link. Without a match, copy the original `vless://` link from B’s `b → 1` and paste it into the hidden prompt on A. Standard and Shadowrocket-native links are supported. The address and port must match B in the rule. Hostnames are compared without DNS lookups. Pasted links are used once. Keep the QR private and never supply a private key.
+
+**Both listeners can run concurrently.** Options 13 and 14 read configuration and display a terminal QR without changing listeners, forwarding rules, exports, subscriptions or services. Option 13 also runs on an HAProxy-only entry. If A already uses global relay, both nodes may share the same exit. After testing the forwarded node, use `d → 10 → 4` on A only if the primary should switch back to direct egress. This changes egress for all affected nodes and briefly restarts them. HAProxy keeps running independently. Leave B’s NAT export settings unchanged.
 
 This passes TCP bytes without terminating TLS, adding insecure TLS options or PROXY headers. **HY2/QUIC/raw UDP are unsupported**; protocol-carried UDP inside a TCP node depends on B/client support. Use the sing-box relay at **d → 10** for HY2. TCP reachability does not verify authentication, streaming access or speed improvements; test with the client. DNS targets are re-resolved: keep aliases from pointing back to any entry rule, and avoid cross-server forwarding loops. Use your own trusted B with authenticated nodes.
 

@@ -7,7 +7,11 @@ PY_NODE_PARAMETERS
 exports() (
  check_owned || return
  if command -v flock >/dev/null; then [[ ! -L $BASE/export.lock && ( ! -e $BASE/export.lock || -f $BASE/export.lock ) ]] || return 1; exec 8>"$BASE/export.lock"; flock 8; fi
- python3 - "$META" "$BASE" "$CONF" "${LANGUAGE_CHOICE:-zh_CN}" <<'PY'
+ client_payload exports
+)
+client_payload(){
+ case $1 in exports|primary-qr) ;; *) return 1;; esac
+ python3 - "$META" "$BASE" "$CONF" "${LANGUAGE_CHOICE:-zh_CN}" "$1" <<'PY'
 import copy,ipaddress,base64,json,os,sys,urllib.parse,subprocess,plistlib,uuid,re,tempfile
 s=json.load(open(sys.argv[1]));base=sys.argv[2];ip=s['ip']
 en=sys.argv[4]=='en_US'
@@ -46,6 +50,24 @@ if 'hysteria2' in inbound and inbound['hysteria2'].get('obfs'):
 h='hysteria2://{}@{}:{}?{}#{}'.format(urllib.parse.quote(s.get('hy2_password',''),safe=''),authority_ip,hp,urllib.parse.urlencode(dict({'sni':d,'insecure':'0'}, **({'pinSHA256':fingerprint} if fingerprint else {}),**hy2_extra)),urllib.parse.quote(hy2_name,safe=''))
 links=[] if mode=='0' else [v] if mode=='1' else [h] if mode=='2' else [v,h]
 link_names=[] if mode=='0' else [reality_name] if mode=='1' else [hy2_name] if mode=='2' else [reality_name,hy2_name]
+# @include shadowrocket.py
+def native_link(link, name):
+ u=urllib.parse.urlsplit(link)
+ if u.scheme!='vless':return link
+ q=dict(urllib.parse.parse_qsl(u.query))
+ return shadowrocket_vless(u.username,u.hostname,u.port,name,q)
+
+if sys.argv[5]=='primary-qr':
+ # Early return before all export file writes. Prefer the same first node as b → 4.
+ if not links:raise SystemExit(tr('本机没有 Reality 或 HY2 节点。','No local Reality or HY2 node.'))
+ route=config.get('route',{})
+ final=route.get('final')
+ if final in ('skybyte-relay','skybyte-warp'):status=final
+ elif final=='direct' and not route.get('rules') and any(o.get('tag')=='direct' and o.get('type')=='direct' for o in config.get('outbounds',[])):status='direct'
+ else:status='custom'
+ print(status)
+ print(native_link(links[0],link_names[0]),end='')
+ sys.exit(0)
 argo=None;argo_note=None;argo_name=node_name+'-Argo'
 argo_state=os.path.join(base,'argo-state.json');argo_conf=os.path.join(base,'argo-server.json')
 if os.path.isfile(argo_state):
@@ -97,22 +119,7 @@ if not links:
   if os.path.isfile(path):os.remove(path)
  message=argo_note or tr('尚无可用节点；请启动 Argo 隧道或添加直连协议。','No ready nodes; start Argo or add a direct protocol.')
  write('subscription-notes.txt',message+'\n');print(message);sys.exit(0)
-# Shadowrocket's native VLESS dialect: base64(auto:UUID@host:port).
-# Keep standard exports intact for existing consumers.
-rocket_links=[]
-for link,name in zip(links,link_names):
- u=urllib.parse.urlsplit(link)
- if u.scheme!='vless':
-  rocket_links.append(link);continue
- q=dict(urllib.parse.parse_qsl(u.query));host=u.hostname
- address='['+host+']' if ':' in host else host
- authority=base64.b64encode(('auto:'+u.username+'@'+address+':'+str(u.port)).encode()).decode()
- options={'remarks':name,'tls':'1','allowInsecure':'0','peer':q['sni']}
- if q.get('security')=='reality':
-  options.update(xtls='2',pbk=q['pbk'],sid=q['sid'],fp=q['fp'])
- elif q.get('type')=='ws':
-  options.update(obfs='websocket',obfsParam=q['host'],path=q['path'],alpn=q.get('alpn','http/1.1'))
- rocket_links.append('vless://'+authority+'?'+urllib.parse.urlencode(options,quote_via=urllib.parse.quote))
+rocket_links=[native_link(link, name) for link, name in zip(links, link_names)]
 rocket_text='\n'.join(rocket_links)+'\n'
 write('shadowrocket-native-nodes.txt',rocket_text)
 write('shadowrocket-native-subscription.txt',base64.b64encode(rocket_text.encode()).decode()+'\n')
@@ -270,7 +277,7 @@ for note in notes:print(('\033[1;33m' if color else '')+tr('提示：','NOTICE: 
 if notes:print(separator)
 
 PY
-)
+}
 
 bbr(){ need_root; confirm "$(L '更改系统 TCP 拥塞控制为 BBR、默认队列为 FQ？' 'Change system TCP congestion control to BBR and default qdisc to FQ?')" || return 0; bbr_apply; }
 bbr_apply(){ modprobe tcp_bbr 2>/dev/null || :; if ! sysctl -n net.ipv4.tcp_available_congestion_control | grep -qw bbr; then err "$(L '内核不支持 BBR' 'Kernel does not support BBR')"; return 1; fi
