@@ -66,7 +66,15 @@ apt_grub_pending(){
   *) return 1;;
  esac
 }
+apt_grub_targets(){
+ local report
+ report=$(debconf-show grub-pc 2>/dev/null) || return 1
+ awk '/^[[:space:]*]*grub-pc\/install_devices:/ {
+  sub(/^[^:]*:[[:space:]]*/, "");sub(/[[:space:]]+$/, "");print;found=1
+ } END {if(!found)exit 1}' <<< "$report"
+}
 apt_grub_warning(){
+ warn "$(L '可用管理脚本 d → 15 检查并交互修复 GRUB，或使用 --grub-check 只读检查。' 'Manager d → 15 offers guided GRUB repair. Use --grub-check for read-only checks.')" >&2
  warn "$(L 'grub-pc 配置未完成，可能阻塞 APT。请先用 dpkg --audit 检查，并通过服务商控制台确认启动方式和引导盘。修复前请勿重启。' 'Incomplete grub-pc configuration may block APT. Run dpkg --audit and confirm boot mode and disk in the provider console. Avoid rebooting until repaired.')" >&2
 }
 apt_install(){
@@ -74,6 +82,11 @@ apt_install(){
   apt_grub_warning
   err "$(L '已停止安装软件包，请先修复 grub-pc。' 'Package installation stopped. Repair grub-pc first.')"
   return 1
+ fi
+ local grub_targets
+ if [[ ! -d /sys/firmware/efi && $(apt_package_status grub-pc) == *' ok installed' ]] &&
+    grub_targets=$(apt_grub_targets) && [[ -z $grub_targets ]];then
+  warn "$(L 'grub-pc 已配置，但未记录引导盘。请在重启前用管理脚本 d → 15 核对。' 'grub-pc is configured without a saved boot device. Check manager d → 15 before rebooting.')" >&2
  fi
  apt_transaction install "$@"
 }

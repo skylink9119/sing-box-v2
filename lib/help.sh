@@ -2,6 +2,7 @@ usage_help(){
  printf '%s' "$YELLOW"
  if [[ ${LANGUAGE_CHOICE:-zh_CN} == en_US ]];then cat <<'HELP_EN'
 SKYBYTE Manager — quick guide
+GRUB (BIOS): --grub-check is read-only. Use d → 15 or --grub-repair for guided repair.
 XHTTP: a → 3 starts guided deployment; a → 6 selects manual parameters; b → 11 manages nodes. Xray is downloaded only when needed; sing-box and Xray use separate services/configs. Parameters: b → 7.
 1. Install: a1 Reality, a2 HY2, a3 XHTTP, a4 both, a5 IPv6 Reality. Review the plan, y installs, e edits. For custom parameters use a → 6. Please allow actual TCP/UDP ports in provider firewall.
 2. Node ports: b → 8 (Reality/HY2 or XHTTP; Enter keeps current values). Port checks: b → 12. Other node edits: main b → 9. Change admin ports/address/SNI or add/remove a protocol without resetting credentials. TCP-only port edits retain HY2 hopping; changing HY2 ports disables hopping. Re-enable it for the current listener.
@@ -22,6 +23,7 @@ CLI: --help, --self-check, --check-port HOST PORT. Maintenance flags are used by
 HELP_EN
  else cat <<'HELP_ZH'
 SKYBYTE Manager — 快速使用说明
+GRUB（BIOS）：--grub-check 只读检查，d → 15 或 --grub-repair 交互修复。
 XHTTP：a → 3 自动部署；a → 6 手动安装；b → 11 管理节点。按需下载 Xray，双内核配置和服务独立；b → 7 查看保密参数。
 1. 安装：a1 Reality、a2 HY2、a3 XHTTP、a4 双协议、a5 IPv6 Reality。查看计划后按 y 安装、e 编辑、回车取消。自定义参数选 a → 6。云安全组需放行实际 TCP/UDP 端口。
 2. 修改节点端口：b → 8（可选 Reality/HY2 或 XHTTP，回车保留当前端口）；端口检测：b → 12；其它节点修改：主菜单b → 9，可改管理员端口、地址、SNI或增删协议，保留凭据。仅改 TCP 端口保留 HY2 跳跃；更改 HY2 端口后请重新开启跳跃。

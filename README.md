@@ -20,9 +20,13 @@
 
 ---
 
-# SKYBYTE Manager v3.2.3
+# SKYBYTE Manager v3.2.4
 
 在使用 systemd 的 Debian 或 Ubuntu VPS 上，以 root 运行本地文件 `bash singbox-v2.sh`，下次输入 `sb` 即可。短命令下载的是线上发布版，版本可能与本地文件不同。
+
+**v3.2.4 · GRUB 引导检查**　运行 `sb`，通过 **f → 4** 更新。安装 UFW 等软件时若遇到 `grub-pc` 配置未完成，进入 **d → 15** 检查。只想查看状态可用 `bash singbox-v2.sh --grub-check`。即使包状态为 `ii`，脚本也会检查是否记录了引导盘。
+
+交互修复限于可识别的 amd64 BIOS/MBR 单盘单根分区系统。先在服务商控制台确认启动盘并备好救援方式。按提示输入整盘路径后，在 Debian 界面用空格勾选该整盘，按 Tab 和回车确认。按回车留空可在进入修复前取消。脚本会复查配置，不会自动重启。引导盘无法确认、设备记录冲突或复查失败时，请先人工核对，暂勿重启。
 
 | 主菜单快捷入口 | 搭建方案 | 云防火墙放行 |
 | --- | --- | --- |
@@ -49,7 +53,7 @@
 
 **v3.1.2** 节点安装前会先核对依赖。依赖齐全时，其他任务持有 APT/DPKG 锁只会触发提醒，其他检查仍会执行。需要补装依赖时，请等待持锁任务结束后重试，切勿删除锁文件。安装失败时菜单只显示一次通用错误提示。
 
-**v3.1.1** 安装节点前会核对依赖包、命令和 CA 证书。依赖齐全时跳过 APT，即使 Debian 13 的 `grub-pc` 配置未完成也可继续检查节点。依赖缺失且 `grub-pc` 配置异常时会停止并提示缺少的包。脚本不会修复引导盘。请运行 `dpkg --audit` 检查系统，确认启动方式和引导盘后再处理 GRUB，修复前请勿重启。
+**v3.1.1** 安装节点前会核对依赖包、命令和 CA 证书。依赖齐全时跳过 APT，即使 Debian 13 的 `grub-pc` 配置未完成也可继续检查节点。依赖缺失且 `grub-pc` 配置异常时会停止并提示缺少的包。安装流程不会自动修复引导盘。请运行 `dpkg --audit` 检查系统，确认启动方式和引导盘后再处理 GRUB，修复前请勿重启。
 
 **v3.1.0** 新增两个独立的 systemd 定时任务，默认均关闭。
 
@@ -158,13 +162,13 @@ bash singbox-v2.sh --check-port VPS_IP_OR_DOMAIN 443
 
 <!-- SKYBYTE_INSTALL_COMMAND_START -->
 ```bash
-(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.2.3/bootstrap.sh' -o "$f"; printf '%s  %s\n' 'b812072433bbbdd7c5a2b669cb97d4db87a7883bc68b2fee6ef43cbbc98d2bff' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
+(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.2.4/bootstrap.sh' -o "$f"; printf '%s  %s\n' '59af0fee9187bab11c8cceae3d265b6d38d0d6d801debc0533e4c259be50f902' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
 ```
 <!-- SKYBYTE_INSTALL_COMMAND_END -->
 
 详细的系统检查、错误提示和临时文件清理由 [`bootstrap.sh`](bootstrap.sh) 处理。安装或下载失败会停止，并保留后续语言选择和菜单输入。缺少 `curl` 时，需要可用的 APT 软件源。
 
-上述命令固定下载 v3.2.3 的引导文件，先核对 SHA-256，再运行。请从可信来源复制完整命令。发布前可以在源码目录运行 `python3 scripts/build.py --check` 检查构建。
+上述命令固定下载 v3.2.4 的引导文件，先核对 SHA-256，再运行。请从可信来源复制完整命令。发布前可以在源码目录运行 `python3 scripts/build.py --check` 检查构建。
 
 </details>
 
@@ -432,7 +436,7 @@ HY2 支持上下行 Mbps、`ignore_client_bandwidth` 与 Salamander 混淆，服
 
 ```bash
 python3 scripts/build.py --check
-python3 scripts/package_release.py --output /tmp/skybyte-release-3.2.3
+python3 scripts/package_release.py --output /tmp/skybyte-release-3.2.4
 ```
 
 打包只包含 `bootstrap.sh` 启动命令、安装入口、完整脚本、公开规则列表及SHA256SUMS，不发布运行时配置或凭据。

@@ -8,7 +8,7 @@
 set -Eeuo pipefail
 umask 077
 SCRIPT_PATH="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/$(basename -- "${BASH_SOURCE[0]}")"
-MANAGER_VERSION=3.2.3
+MANAGER_VERSION=3.2.4
 CORE_RECOMMENDED=1.14.4
 BASE=/etc/singbox-v2
 CONF=/etc/sing-box/config.json
@@ -134,7 +134,15 @@ apt_grub_pending(){
   *) return 1;;
  esac
 }
+apt_grub_targets(){
+ local report
+ report=$(debconf-show grub-pc 2>/dev/null) || return 1
+ awk '/^[[:space:]*]*grub-pc\/install_devices:/ {
+  sub(/^[^:]*:[[:space:]]*/, "");sub(/[[:space:]]+$/, "");print;found=1
+ } END {if(!found)exit 1}' <<< "$report"
+}
 apt_grub_warning(){
+ warn "$(L '可用管理脚本 d → 15 检查并交互修复 GRUB，或使用 --grub-check 只读检查。' 'Manager d → 15 offers guided GRUB repair. Use --grub-check for read-only checks.')" >&2
  warn "$(L 'grub-pc 配置未完成，可能阻塞 APT。请先用 dpkg --audit 检查，并通过服务商控制台确认启动方式和引导盘。修复前请勿重启。' 'Incomplete grub-pc configuration may block APT. Run dpkg --audit and confirm boot mode and disk in the provider console. Avoid rebooting until repaired.')" >&2
 }
 apt_install(){
@@ -142,6 +150,11 @@ apt_install(){
   apt_grub_warning
   err "$(L '已停止安装软件包，请先修复 grub-pc。' 'Package installation stopped. Repair grub-pc first.')"
   return 1
+ fi
+ local grub_targets
+ if [[ ! -d /sys/firmware/efi && $(apt_package_status grub-pc) == *' ok installed' ]] &&
+    grub_targets=$(apt_grub_targets) && [[ -z $grub_targets ]];then
+  warn "$(L 'grub-pc 已配置，但未记录引导盘。请在重启前用管理脚本 d → 15 核对。' 'grub-pc is configured without a saved boot device. Check manager d → 15 before rebooting.')" >&2
  fi
  apt_transaction install "$@"
 }
@@ -354,6 +367,87 @@ install_service_manager(){
  manager_binary_guard || return 1
  if [[ $SCRIPT_PATH -ef $MANAGER_BIN ]];then return 0;fi
  manager_publish "$SCRIPT_PATH" "$MANAGER_BIN"
+}
+# Explicit maintenance only. Never run a package configuration from apt_install.
+grub_bios_disk(){
+ local root boot layout disks parts parent start option
+ [[ -d /sys/firmware && ! -e /sys/firmware/efi ]] || return 1
+ [[ $(dpkg --print-architecture) == amd64 ]] || return 1
+ for option in --container --chroot; do
+  if systemd-detect-virt "$option" --quiet; then return 1; else [[ $? == 1 ]] || return 1; fi
+ done
+ root=$(findmnt -nro SOURCE -T /) || return 1
+ boot=$(findmnt -nro SOURCE -T /boot/grub) || return 1
+ [[ $root == /dev/* && $root == "$boot" && -b $root ]] || return 1
+ layout=$(lsblk -nrpo NAME,TYPE) || return 1
+ disks=$(awk '$2=="disk"{print $1}' <<< "$layout") || return 1
+ parts=$(awk '$2=="part"{print $1}' <<< "$layout") || return 1
+ [[ $disks =~ ^/dev/(vd[a-z]+|sd[a-z]+|xvd[a-z]+|nvme[0-9]+n[0-9]+)$ && -b $disks && $parts == "$root" ]] || return 1
+ parent=$(lsblk -dnro PKNAME "$root") || return 1
+ [[ /dev/$parent == "$disks" && $(lsblk -dnro PTTYPE "$disks") == dos ]] || return 1
+ start=$(lsblk -dnro START "$root") || return 1
+ [[ $start =~ ^[1-9][0-9]*$ ]] && (( start >= 2048 )) || return 1
+ printf '%s\n' "$disks"
+}
+grub_matches_disk(){
+ local target=$1 disk=$2
+ [[ $target == /dev/* && $target != *,* && $(readlink -f -- "$target") == "$disk" ]]
+}
+grub_verify(){
+ local disk=$1 targets status audit
+ status=$(apt_package_status grub-pc) || return 1
+ targets=$(apt_grub_targets) || return 1
+ [[ $status == 'install ok installed' || $status == 'hold ok installed' ]] || return 1
+ grub_matches_disk "$targets" "$disk" || return 1
+ audit=$(dpkg --audit) || return 1
+ if [[ -n $audit ]];then printf '%s\n' "$audit" >&2;return 1;fi
+ [[ -s /boot/grub/grub.cfg ]] && grub-script-check /boot/grub/grub.cfg
+}
+grub_maintenance(){
+ local mode=$1 state targets disk action answer current_targets
+ need_root
+ state=$(apt_package_status grub-pc) || { warn "$(L '无法查询 grub-pc。此功能仅适用于已安装 grub-pc 的 BIOS 系统。' 'Cannot query grub-pc. This tool requires a BIOS system with grub-pc.')";return 1; }
+ targets=$(apt_grub_targets) || { err "$(L '无法读取引导设备配置。请检查 debconf-show 和软件包锁。' 'Cannot read the device setting. Check debconf-show and package locks.')";return 1; }
+ printf 'grub-pc: %s\ngrub-pc/install_devices: %s\n' "$state" "${targets:-$(L '空' 'empty')}"
+ if ! disk=$(grub_bios_disk);then
+  warn "$(L '无法确认单盘 BIOS/MBR 直连根分区。仅显示信息，请通过服务商控制台核对启动方式与磁盘。' 'Cannot confirm a single BIOS/MBR disk with one direct root partition. Check the boot mode and drive in the provider console.')"
+  return 1
+ fi
+ printf '%s %s\n' "$(L '系统盘候选' 'Candidate system disk')" "$disk"
+ if [[ -n $targets ]] && ! grub_matches_disk "$targets" "$disk";then
+  err "$(L '保存的目标与候选盘不一致，请人工核对，暂勿重启。' 'Saved device differs from the candidate. Review manually before rebooting.')";return 1
+ fi
+ case $state in
+  'install ok half-configured'|'install ok unpacked') action=configure;;
+  'install ok installed'|'hold ok installed')
+   if [[ -n $targets ]];then
+    if grub_verify "$disk";then
+     ok "$(L '设备记录、包状态和 GRUB 配置语法检查通过。未测试实际启动。' 'Device setting, package state and GRUB syntax checks passed. Boot not tested.')";return 0
+    fi
+    err "$(L '目标已记录，其他检查未通过。请检查 dpkg --audit 和 grub.cfg，暂勿重启。' 'Target recorded but checks failed. Inspect dpkg --audit and grub.cfg before rebooting.')";return 1
+   fi
+   action=reconfigure;;
+  *) err "$(L '此软件包状态需人工处理。' 'This package state needs manual review.')";return 1;;
+ esac
+ warn "$(L 'GRUB 配置待处理，暂勿重启。' 'GRUB needs attention. Avoid rebooting.')"
+ if [[ $mode == check ]];then say '使用 --grub-repair 进入交互修复。' 'Use --grub-repair for guided repair.';return 1;fi
+ if [[ $mode != repair || ! -t 0 || ! -t 1 ]];then err "$(L '修复需要交互终端。' 'An interactive terminal is required.')";return 1;fi
+ warn "$(L '继续可能写入引导区。先在服务商控制台核对启动盘并确认有救援途径。' 'Continuing may write boot sectors. Confirm the boot disk and rescue access in the provider console first.')"
+ say "保留原内核参数。在设备列表按空格只勾选 [*] $disk 整盘，再按 Tab 和回车。若询问是否跳过安装，选 No。" "Keep existing kernel options. Use Space to select only [*] $disk (whole disk), then Tab and Enter. If asked to continue without installing GRUB, choose No."
+ prompt_read "$(L '输入完整磁盘路径确认，直接回车取消：' 'Enter the full disk path to confirm, or Enter to cancel: ')" answer || return 1
+ if [[ $answer != "$disk" ]];then say '已取消，未运行修复。' 'Cancelled. No repair was run.';return 0;fi
+ if ! current_targets=$(apt_grub_targets) || [[ $current_targets != "$targets" || $(grub_bios_disk) != "$disk" || $(apt_package_status grub-pc) != "$state" ]];then
+  err "$(L '引导目标、磁盘或软件包状态有变化，已停止。' 'Boot target, disk or package state changed. Stopping.')";return 1
+ fi
+ if [[ $action == configure ]];then
+  DEBIAN_FRONTEND=dialog dpkg --configure grub-pc || return 1
+ else
+  dpkg-reconfigure -f dialog grub-pc || return 1
+ fi
+ if ! grub_verify "$disk";then
+  err "$(L '复查未通过，请保留上方输出并检查引导目标，暂勿重启。' 'Verification failed. Keep this output and review boot devices before rebooting.')";return 1
+ fi
+ ok "$(L '复查通过，未测试实际启动。可重试原软件安装。' 'Checks passed. Actual boot not tested. Retry the original installation.')"
 }
 # Pre-3.2 systemd units can still depend on the old manager executable.
 upgrade_guard(){
@@ -10801,6 +10895,7 @@ usage_help(){
  printf '%s' "$YELLOW"
  if [[ ${LANGUAGE_CHOICE:-zh_CN} == en_US ]];then cat <<'HELP_EN'
 SKYBYTE Manager — quick guide
+GRUB (BIOS): --grub-check is read-only. Use d → 15 or --grub-repair for guided repair.
 XHTTP: a → 3 starts guided deployment; a → 6 selects manual parameters; b → 11 manages nodes. Xray is downloaded only when needed; sing-box and Xray use separate services/configs. Parameters: b → 7.
 1. Install: a1 Reality, a2 HY2, a3 XHTTP, a4 both, a5 IPv6 Reality. Review the plan, y installs, e edits. For custom parameters use a → 6. Please allow actual TCP/UDP ports in provider firewall.
 2. Node ports: b → 8 (Reality/HY2 or XHTTP; Enter keeps current values). Port checks: b → 12. Other node edits: main b → 9. Change admin ports/address/SNI or add/remove a protocol without resetting credentials. TCP-only port edits retain HY2 hopping; changing HY2 ports disables hopping. Re-enable it for the current listener.
@@ -10821,6 +10916,7 @@ CLI: --help, --self-check, --check-port HOST PORT. Maintenance flags are used by
 HELP_EN
  else cat <<'HELP_ZH'
 SKYBYTE Manager — 快速使用说明
+GRUB（BIOS）：--grub-check 只读检查，d → 15 或 --grub-repair 交互修复。
 XHTTP：a → 3 自动部署；a → 6 手动安装；b → 11 管理节点。按需下载 Xray，双内核配置和服务独立；b → 7 查看保密参数。
 1. 安装：a1 Reality、a2 HY2、a3 XHTTP、a4 双协议、a5 IPv6 Reality。查看计划后按 y 安装、e 编辑、回车取消。自定义参数选 a → 6。云安全组需放行实际 TCP/UDP 端口。
 2. 修改节点端口：b → 8（可选 Reality/HY2 或 XHTTP，回车保留当前端口）；端口检测：b → 12；其它节点修改：主菜单b → 9，可改管理员端口、地址、SNI或增删协议，保留凭据。仅改 TCP 端口保留 HY2 跳跃；更改 HY2 端口后请重新开启跳跃。
@@ -13584,6 +13680,7 @@ sub_menu(){
    say '12. Reality 握手网站检测' '12. Reality handshake target checks'
    say '13. IPv6 备用入口' '13. IPv6 backup entry'
    say '14. 一键配置 BBR / 防火墙及检查离线二维码' '14. Set up BBR / firewall and check offline QR codes'
+   say '15. 检查与修复 GRUB 引导配置（BIOS）' '15. Check and repair GRUB settings (BIOS)'
    ;;
   5)
    say ' 1. 手动更新 sing-box' ' 1. Update sing-box'
@@ -13648,6 +13745,7 @@ menu_action_for(){
   4:12) MAIN_ACTION=reality;;
   4:13) MAIN_ACTION=ipv6;;
   4:14) MAIN_ACTION=automatic_setup;;
+  4:15) MAIN_ACTION=grub_repair;;
   5:1) MAIN_ACTION=update;;
   5:2) MAIN_ACTION=backup;;
   5:3) MAIN_ACTION=restore;;
@@ -13679,6 +13777,7 @@ dispatch_action(){
  argo) argo_manager "$@";; nodes) view_all_nodes;; node_parameters) report_output view_all_parameters;; subscription) subscription;; rename) rename_node;; qr) shadowrocket_qr "$@";;
  service) service_manager "$@";; logs) report_output journalctl -u sing-box -n 80 --no-pager;; argo_status) report_output argo_status;;
  automatic_setup) automatic_setup;;
+ grub_repair) grub_maintenance repair;;
  initialize) initialize_server;; firewall) firewall "$@";; audit) report_output firewall_audit;; bbr) bbr;; hop) hop "$@";; traffic) traffic "$@";;
  media) media_check "$@";; warp) warp_menu "$@";; relay) relay_menu "$@";; haproxy) haproxy_menu "$@";;
  ipv6) ipv6_menu "$@";;
@@ -13835,6 +13934,10 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   --help|-h) load_language;usage_help;exit 0;;
   --scheduled-manager-check|--scheduled-core-update) scheduled_entry "${1#--scheduled-}";exit $?;;
   --self-check) manager_self_check; exit $?;;
+  --grub-check|--grub-repair)
+    [[ $# == 1 ]] || exit 2
+    load_language
+    grub_maintenance "${1#--grub-}";exit $?;;
   --check-port) [[ $# == 3 ]] || { echo 'Usage: bash singbox-v2.sh --check-port HOST PORT' >&2;exit 2; }
     require_cmd python3 || exit 1
     load_language;LANGUAGE_CHOICE=${LANGUAGE_CHOICE:-zh_CN}

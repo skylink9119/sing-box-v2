@@ -72,6 +72,7 @@ sub_menu(){
    say '12. Reality 握手网站检测' '12. Reality handshake target checks'
    say '13. IPv6 备用入口' '13. IPv6 backup entry'
    say '14. 一键配置 BBR / 防火墙及检查离线二维码' '14. Set up BBR / firewall and check offline QR codes'
+   say '15. 检查与修复 GRUB 引导配置（BIOS）' '15. Check and repair GRUB settings (BIOS)'
    ;;
   5)
    say ' 1. 手动更新 sing-box' ' 1. Update sing-box'
@@ -136,6 +137,7 @@ menu_action_for(){
   4:12) MAIN_ACTION=reality;;
   4:13) MAIN_ACTION=ipv6;;
   4:14) MAIN_ACTION=automatic_setup;;
+  4:15) MAIN_ACTION=grub_repair;;
   5:1) MAIN_ACTION=update;;
   5:2) MAIN_ACTION=backup;;
   5:3) MAIN_ACTION=restore;;
@@ -167,6 +169,7 @@ dispatch_action(){
  argo) argo_manager "$@";; nodes) view_all_nodes;; node_parameters) report_output view_all_parameters;; subscription) subscription;; rename) rename_node;; qr) shadowrocket_qr "$@";;
  service) service_manager "$@";; logs) report_output journalctl -u sing-box -n 80 --no-pager;; argo_status) report_output argo_status;;
  automatic_setup) automatic_setup;;
+ grub_repair) grub_maintenance repair;;
  initialize) initialize_server;; firewall) firewall "$@";; audit) report_output firewall_audit;; bbr) bbr;; hop) hop "$@";; traffic) traffic "$@";;
  media) media_check "$@";; warp) warp_menu "$@";; relay) relay_menu "$@";; haproxy) haproxy_menu "$@";;
  ipv6) ipv6_menu "$@";;
@@ -323,6 +326,10 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   --help|-h) load_language;usage_help;exit 0;;
   --scheduled-manager-check|--scheduled-core-update) scheduled_entry "${1#--scheduled-}";exit $?;;
   --self-check) manager_self_check; exit $?;;
+  --grub-check|--grub-repair)
+    [[ $# == 1 ]] || exit 2
+    load_language
+    grub_maintenance "${1#--grub-}";exit $?;;
   --check-port) [[ $# == 3 ]] || { echo 'Usage: bash singbox-v2.sh --check-port HOST PORT' >&2;exit 2; }
     require_cmd python3 || exit 1
     load_language;LANGUAGE_CHOICE=${LANGUAGE_CHOICE:-zh_CN}

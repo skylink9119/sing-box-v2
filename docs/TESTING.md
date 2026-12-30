@@ -1,4 +1,6 @@
-## v3.2.3
+## v3.2.4
+
+Run `python3 -m unittest discover -s tests -p 'test_grub.py' -v` for the GRUB checks. The fixtures simulate the disk layout and package commands. On a disposable BIOS VM with one MBR disk and one direct root partition, check that `--grub-check` reports an empty target even for a configured package. Test cancellation, then use **d → 15** to confirm the whole disk. Verify the saved device, package status, configuration syntax and a separate disk boot. Never clear a production boot target for testing.
 
 Run `python3 scripts/build.py --check`, `bash singbox-v2.sh --self-check` and `python3 -m unittest discover -s tests -v`. Set SING_BOX_BIN, XRAY_BIN, MIHOMO_BIN and HAPROXY_BIN to local binaries for the corresponding integration tests. Keep test binaries outside PATH. Use scripts/ci.sh only inside the disposable Linux container described in CI.
 

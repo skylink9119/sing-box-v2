@@ -20,9 +20,13 @@
 
 ---
 
-# SKYBYTE Manager v3.2.3
+# SKYBYTE Manager v3.2.4
 
 On a systemd-based Debian or Ubuntu VPS, run the local file as root with `bash singbox-v2.sh`. Use `sb` next time. The short installer fetches the published release, which may differ from this build.
+
+**v3.2.4 · GRUB boot checks** — Run `sb` and update via **f → 4**. If an incomplete `grub-pc` configuration blocks a package such as UFW, open **d → 15**. For a read-only check, use `bash singbox-v2.sh --grub-check`. The check looks for a recorded boot device even when the package status is `ii`.
+
+Guided repair supports identifiable amd64 BIOS/MBR systems with a single disk and one direct root partition. Confirm the boot disk and rescue access in the provider console first. Enter the whole disk path, then use Space in the Debian dialog to select only that disk. Press Tab and Enter to confirm. Leave the path blank to cancel before repair. The manager rechecks the settings and never reboots automatically. Resolve unclear or conflicting device information and any failed checks before rebooting.
 
 | Main menu shortcut | Deployment | Provider firewall |
 | --- | --- | --- |
@@ -158,13 +162,13 @@ This command installs curl and CA certificates through APT if curl is missing.
 
 <!-- SKYBYTE_INSTALL_COMMAND_START -->
 ```bash
-(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.2.3/bootstrap.sh' -o "$f"; printf '%s  %s\n' 'b812072433bbbdd7c5a2b669cb97d4db87a7883bc68b2fee6ef43cbbc98d2bff' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
+(set -eu; [ "$(id -u)" = 0 ] || { echo 'Root required / 需要 root' >&2; exit 1; }; if ! command -v curl >/dev/null; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 --max-filesize 65536 'https://github.com/skylink9119/sing-box-v2/releases/download/v3.2.4/bootstrap.sh' -o "$f"; printf '%s  %s\n' '59af0fee9187bab11c8cceae3d265b6d38d0d6d801debc0533e4c259be50f902' "$f" | sha256sum -c - >/dev/null || { echo 'Bootstrap SHA256 mismatch / 引导脚本校验失败，已停止' >&2; exit 1; }; bash "$f")
 ```
 <!-- SKYBYTE_INSTALL_COMMAND_END -->
 
 [`bootstrap.sh`](bootstrap.sh) handles detailed system checks, error messages and temporary-file cleanup. Installation or download failure stops execution, while input remains available for the language prompt and menus. Working APT repositories are required when curl is missing.
 
-The command targets the exact v3.2.3 GitHub release and checks the SHA-256 digest of its bootstrap before running it. Obtain it from a trusted copy of this README. To review an unpublished build, check out the source and run `python3 scripts/build.py --check`.
+The command targets the exact v3.2.4 GitHub release and checks the SHA-256 digest of its bootstrap before running it. Obtain it from a trusted copy of this README. To review an unpublished build, check out the source and run `python3 scripts/build.py --check`.
 
 </details>
 
@@ -430,7 +434,7 @@ Restore retains current subscription tokens. HTTPS certificate snapshots are sav
 
 ```bash
 python3 scripts/build.py --check
-python3 scripts/package_release.py --output /tmp/skybyte-release-3.2.3
+python3 scripts/package_release.py --output /tmp/skybyte-release-3.2.4
 ```
 
 Packaging includes only bootstrap.sh, install.sh, the full bundle, public rule catalog and SHA256SUMS, never runtime state or credentials.
